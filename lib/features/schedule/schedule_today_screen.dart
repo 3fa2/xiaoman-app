@@ -136,7 +136,7 @@ class _ScheduleTodayScreenState extends ConsumerState<ScheduleTodayScreen>
                 lastDate: DateTime(2100),
               );
               if (picked == null) return;
-              if (!mounted) return;
+              if (!context.mounted) return;
               context.openScheduleDay(
                 picked.year * 10000 + picked.month * 100 + picked.day,
               );

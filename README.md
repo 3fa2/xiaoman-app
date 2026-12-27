@@ -75,7 +75,7 @@ Markdown 正文、可打勾的清单、置顶、标签、16 色笔记本、全�
 1. 去 [Releases](https://github.com/3fa2/xiaoman-app/releases/latest) 下载 `xiaoman-vX.X.X.apk`
 2. 手机上直接装（Android 8+，不需要任何权限开路）
 
-:link: 当前版本：**[xiaoman-v5.8.3.apk](https://github.com/3fa2/xiaoman-app/releases/download/v5.8.3/xiaoman-v5.8.3.apk)**（76.6 MB）
+:link: [最新公开安装包](https://github.com/3fa2/xiaoman-app/releases/latest) · 源码版本以 [pubspec.yaml](pubspec.yaml) 为准。
 签名 `CN=Trinity`（SHA-256 `732a14bf…`），与历史版本一致，覆盖安装数据不丢。
 
 ## 自己编译
@@ -84,7 +84,7 @@ Markdown 正文、可打勾的清单、置顶、标签、16 色笔记本、全�
 git clone https://github.com/3fa2/xiaoman-app.git
 cd xiaoman-app
 flutter pub get
-flutter test                          # 79 个测试
+flutter test
 flutter build apk --release           # 产物 build/app/outputs/flutter-apk/
 ```
 
@@ -120,7 +120,7 @@ flowchart LR
 
 其它较真：FTS5 用外部内容表 + 触发器同步；备份前强制 `wal_checkpoint(FULL)`；
 日程只物化未来 14 天滚动窗口，生成时与手工块冲突自动跳过；schema 迭代了
-8 个版本，每一版都带自动迁移。
+10 个版本，每一版都带自动迁移。
 
 ## 隐私
 

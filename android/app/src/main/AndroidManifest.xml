@@ -1,8 +1,5 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
-    <!-- 网络：仅调试期 Gradle/Flutter hot restart 使用，应用本身零网络请求 -->
-    <uses-permission android:name="android.permission.INTERNET"/>
-
     <!-- 相机：日记拍摄图片/视频 -->
     <uses-permission android:name="android.permission.CAMERA"/>
 

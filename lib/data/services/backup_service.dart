@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:archive/archive_io.dart' as zip;
 import 'package:drift/drift.dart' show OrderingTerm, Value;
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart' show listEquals, visibleForTesting;
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -20,6 +20,10 @@ class BackupServiceImpl {
   /// 全量结构化 JSON（不含媒体文件）。手动导出与自动备份共用。
   Future<String> exportAllJsonString() async {
     await _db.checkpoint();
+    return _db.transaction(_readSnapshot);
+  }
+
+  Future<String> _readSnapshot() async {
     final data = <String, dynamic>{};
 
     data['schemaVersion'] = _db.schemaVersion;
@@ -217,7 +221,7 @@ class BackupServiceImpl {
     final stamp = '${n.year}'
         '${n.month.toString().padLeft(2, '0')}'
         '${n.day.toString().padLeft(2, '0')}-${n.hour}'
-        '${n.minute.toString().padLeft(2, '0')}';
+        '${n.minute.toString().padLeft(2, '0')}-${n.microsecondsSinceEpoch}';
     return exportFullBackupTo('${docs.path}/xiaoman-full-$stamp.zip');
   }
 
@@ -229,223 +233,202 @@ class BackupServiceImpl {
     );
   }
 
-  /// 完整备份恢复：SAF 选 zip（v5.8.1 起走专用选择器，MIME 白名单含 zip——
-  /// 复用 pickJsonFile 的 application/json 过滤会让 zip 灰显选不中）→
-  /// 解媒体文件 → 导 JSON → 按「media/ 尾段」重写 media_items 路径。
-  Future<({int diaries, int notes, int schedules, int media})>
-      importFullBackup() async {
-    final uri = await _channel.invokeMethod<String>('pickBackupFile');
-    if (uri == null) throw Exception('未选择文件');
+  static const _channel = MethodChannel('trinity/backup');
+
+  /// 读取一次，确认时看到的内容与最终写入的内容保持一致。
+  Future<BackupPlan?> pickBackup({required bool full}) async {
+    final uri = await _channel.invokeMethod<String>(
+      full ? 'pickBackupFile' : 'pickJsonFile',
+    );
+    if (uri == null) return null;
     final bytes = await _channel.invokeMethod<Uint8List>('readFile', {'uri': uri});
-    if (bytes == null) throw Exception('读取失败');
-    return importFullBackupFromBytes(bytes);
+    if (bytes == null) throw const FormatException('无法读取备份文件');
+    return full ? prepareZip(bytes) : prepareJson(utf8.decode(bytes));
   }
 
-  /// 恢复核心（可测）：zip 字节 → 媒体落位 → JSON 导入 → 路径重写。
-  Future<({int diaries, int notes, int schedules, int media})>
-      importFullBackupFromBytes(Uint8List bytes) async {
-    final archive = zip.ZipDecoder().decodeBytes(bytes);
-    final jsonEntry = archive.findFile('backup.json');
-    if (jsonEntry == null) {
-      throw Exception('不是完整备份：缺少 backup.json');
+  BackupPlan prepareZip(Uint8List bytes) {
+    final archive = zip.ZipDecoder().decodeBytes(bytes, verify: true);
+    final entry = archive.findFile('backup.json');
+    if (entry == null || !entry.isFile) {
+      throw const FormatException('完整备份中缺少 backup.json');
     }
-    final docs = await getApplicationDocumentsDirectory();
-
-    // 1. 媒体文件解到当前 docs（先落位，JSON 导入后重写路径才查得到）
-    var mediaCount = 0;
-    for (final entry in archive) {
-      if (entry.isFile && entry.name.startsWith('media/')) {
-        // 防路径穿越：条目名不允许 .. 或绝对段
-        final parts = entry.name.split('/')
-          ..removeWhere((s) => s.isEmpty || s == '.');
-        if (parts.any((s) => s == '..')) continue;
-        final target = File(p.joinAll([docs.path, ...parts]));
-        await target.create(recursive: true);
-        await target.writeAsBytes(entry.content as List<int>, flush: true);
-        mediaCount++;
-      }
-    }
-
-    // 2. JSON 结构化导入（沿用既有清表/FTS rebuild/种子兜底）
-    final json = utf8.decode(jsonEntry.content as List<int>);
-    final stats = await importFromJsonString(json);
-
-    // 3. 路径重写：把库里的旧前缀绝对路径换成当前 docs 前缀（按 media/ 尾段）
-    final rows = await _db.select(_db.mediaItems).get();
-    for (final r in rows) {
-      String? newPath(String? old) {
-        final tail = mediaTailOf(old);
-        if (tail == null) return null;
-        final candidate = p.join(docs.path, tail);
-        return File(candidate).existsSync() ? candidate : null;
-      }
-
-      final cover = newPath(r.coverPath);
-      final video = newPath(r.videoPath);
-      final thumb = newPath(r.thumbPath);
-      if (cover != r.coverPath || video != r.videoPath || thumb != r.thumbPath) {
-        await (_db.update(_db.mediaItems)..where((m) => m.id.equals(r.id)))
-            .write(
-          MediaItemsCompanion(
-            coverPath: cover == null
-                ? (r.coverPath == null
-                    ? const Value.absent()
-                    : Value(null))
-                : Value(cover),
-            videoPath: video == null
-                ? (r.videoPath == null
-                    ? const Value.absent()
-                    : Value(null))
-                : Value(video),
-            thumbPath: thumb == null
-                ? (r.thumbPath == null
-                    ? const Value.absent()
-                    : Value(null))
-                : Value(thumb),
-          ),
-        );
-      }
-    }
-
-    return (
-      diaries: stats.diaries,
-      notes: stats.notes,
-      schedules: stats.schedules,
-      media: mediaCount,
+    return BackupPlan._(
+      utf8.decode(entry.content as List<int>), _db.schemaVersion, archive,
     );
   }
 
-  /// 从 JSON 导入（覆盖恢复）。用 Android SAF 选文件，零新依赖。
-  /// 返回导入统计；失败抛异常由调用方 catch。
-  Future<({int diaries, int notes, int schedules})> importFromJsonFile() async {
-    // 1. Android SAF 选文件（返回 content URI 字符串）
-    final uri = await _channel.invokeMethod<String>('pickJsonFile');
-    if (uri == null) throw Exception('未选择文件');
+  BackupPlan prepareJson(String json) => BackupPlan._(json, _db.schemaVersion);
 
-    // 2. 读文件内容
-    final bytes =
-        await _channel.invokeMethod<Uint8List>('readFile', {'uri': uri});
-    if (bytes == null) throw Exception('读取失败');
-    return importFromJsonString(utf8.decode(bytes));
-  }
-
-  /// 导入核心（可测）：JSON 字符串 → 清表 → 插入 → FTS 重建。
   Future<({int diaries, int notes, int schedules})> importFromJsonString(
     String json,
   ) async {
-    final data = jsonDecode(json) as Map<String, dynamic>;
-
-    // 3. 覆盖恢复：清表 + 插入
-    await _db.checkpoint();
-
-    // 表清空 + 插入（顺序：先子表再主表防 FK 问题——此 schema 无 FK 约束，但顺序仍合理）
-    await _db.transaction(() async {
-      // 日记本
-      await _db.delete(_db.diaryNotebooks).go();
-      // 日记
-      await _db.delete(_db.diaries).go();
-      // 心情（预设种子也会被覆盖，导出时含 moods 表）
-      await _db.delete(_db.moods).go();
-      // 媒体
-      await _db.delete(_db.mediaItems).go();
-      // 备忘
-      await _db.delete(_db.todoItems).go();
-      await _db.delete(_db.notes).go();
-      await _db.delete(_db.notebooks).go();
-      // 独立待办（此前漏清：导入后旧待办残留）
-      await _db.delete(_db.todos).go();
-      // 日程
-      await _db.delete(_db.scheduleInstances).go();
-      await _db.delete(_db.scheduleTemplates).go();
-      // 草稿/设置
-      await _db.delete(_db.drafts).go();
-      await _db.delete(_db.settings).go();
-
-      // 插入：用 drift 生成的 Row.fromJson → insertOnConflictUpdate
-      for (final row in (data['moods'] as List?) ?? []) {
-        await _db.into(_db.moods).insertOnConflictUpdate(
-              MoodsRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['diaryNotebooks'] as List?) ?? []) {
-        await _db.into(_db.diaryNotebooks).insertOnConflictUpdate(
-              DiaryNotebookRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['diaries'] as List?) ?? []) {
-        final map = row as Map<String, dynamic>;
-        // 旧版（schema v8 及更早）备份没有 favorite 键：drift 的
-        // fromJson<bool>(null) 会抛 TypeError 使整个导入回滚——归一化补默认
-        map['favorite'] ??= false;
-        await _db.into(_db.diaries).insertOnConflictUpdate(
-              DiariesRow.fromJson(map),
-            );
-      }
-      for (final row in (data['mediaItems'] as List?) ?? []) {
-        await _db.into(_db.mediaItems).insertOnConflictUpdate(
-              MediaItemRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['notebooks'] as List?) ?? []) {
-        await _db.into(_db.notebooks).insertOnConflictUpdate(
-              NotebookRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['notes'] as List?) ?? []) {
-        await _db.into(_db.notes).insertOnConflictUpdate(
-              NoteRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['todoItems'] as List?) ?? []) {
-        await _db.into(_db.todoItems).insertOnConflictUpdate(
-              TodoItemRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['todos'] as List?) ?? []) {
-        await _db.into(_db.todos).insertOnConflictUpdate(
-              TodoRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['scheduleTemplates'] as List?) ?? []) {
-        await _db.into(_db.scheduleTemplates).insertOnConflictUpdate(
-              ScheduleTemplateRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['scheduleInstances'] as List?) ?? []) {
-        await _db.into(_db.scheduleInstances).insertOnConflictUpdate(
-              ScheduleInstanceRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['drafts'] as List?) ?? []) {
-        await _db.into(_db.drafts).insertOnConflictUpdate(
-              DraftRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-      for (final row in (data['settings'] as List?) ?? []) {
-        await _db.into(_db.settings).insertOnConflictUpdate(
-              SettingRow.fromJson(row as Map<String, dynamic>),
-            );
-      }
-    });
-
-    // 4. 重建 FTS 索引（清表后触发器不会回填已删除的索引行）
-    await _db.customStatement(
-      "INSERT INTO diaries_fts(diaries_fts) VALUES('rebuild')",
-    );
-    await _db.customStatement(
-      "INSERT INTO notes_fts(notes_fts) VALUES('rebuild')",
-    );
-
-    // 4.5 防旧备份/手改 JSON 缺 moods：空则重播种预设，保住心情打卡
-    await _db.seedMoodsIfEmpty();
-
-    // 5. 读统计返回
-    final dCount = await _db.select(_db.diaries).get().then((l) => l.length);
-    final nCount = await _db.select(_db.notes).get().then((l) => l.length);
-    final sCount =
-        await _db.select(_db.scheduleInstances).get().then((l) => l.length);
-    return (diaries: dCount, notes: nCount, schedules: sCount);
+    final plan = prepareJson(json);
+    await restore(plan);
+    return (diaries: plan.diaries.length, notes: plan.notes.length,
+        schedules: plan.scheduleInstances.length);
   }
 
-  static const _channel = MethodChannel('trinity/backup');
+  Future<({int diaries, int notes, int schedules, int media})>
+      importFullBackupFromBytes(Uint8List bytes) async {
+    final plan = prepareZip(bytes);
+    final media = await restore(plan);
+    return (diaries: plan.diaries.length, notes: plan.notes.length,
+        schedules: plan.scheduleInstances.length, media: media);
+  }
+
+  /// 先验证所有表和行。媒体仅写入新文件，事务失败时只回收本次创建的文件。
+  Future<int> restore(BackupPlan plan) async {
+    final created = <File>[];
+    var media = plan.mediaItems;
+    final archive = plan.archive;
+    var count = 0;
+    try {
+      if (archive != null) {
+        final docs = await getApplicationDocumentsDirectory();
+        final paths = <String, String>{};
+        for (final entry in archive) {
+          if (!entry.isFile || !entry.name.startsWith('media/')) continue;
+          final parts = entry.name.split('/');
+          if (parts.any((s) => s.isEmpty || s == '.' || s == '..' ||
+              s.contains('\\') || s.contains(':'))) {
+            throw const FormatException('备份中的媒体路径无效');
+          }
+          var target = File(p.joinAll([docs.path, ...parts]));
+          final bytes = entry.content as List<int>;
+          if (await target.exists() && !listEquals(await target.readAsBytes(), bytes)) {
+            // 同名但内容不同的文件要保留，以便旧快照仍可恢复。
+            final dir = await target.parent.createTemp('restored-');
+            target = File(p.join(dir.path, parts.last));
+          }
+          if (!await target.exists()) {
+            await target.parent.create(recursive: true);
+            await target.create(exclusive: true);
+            created.add(target);
+            await target.writeAsBytes(bytes, flush: true);
+          }
+          paths[entry.name] = target.path;
+        }
+        count = paths.length;
+        media = [
+          for (final row in plan.mediaItems)
+            row.copyWith(
+              coverPath: Value(paths[mediaTailOf(row.coverPath)]),
+              videoPath: Value(paths[mediaTailOf(row.videoPath)]),
+              thumbPath: Value(paths[mediaTailOf(row.thumbPath)]),
+            ),
+        ];
+      }
+      await _db.checkpoint();
+      await _db.transaction(() async {
+        await _db.batch((batch) {
+          for (final table in _db.allTables) {
+            batch.deleteAll(table);
+          }
+          batch.insertAll(_db.moods, plan.moods);
+          batch.insertAll(_db.diaryNotebooks, plan.diaryNotebooks);
+          batch.insertAll(_db.diaries, plan.diaries);
+          batch.insertAll(_db.mediaItems, media);
+          batch.insertAll(_db.notebooks, plan.notebooks);
+          batch.insertAll(_db.notes, plan.notes);
+          batch.insertAll(_db.todoItems, plan.todoItems);
+          batch.insertAll(_db.todos, plan.todos);
+          batch.insertAll(_db.scheduleTemplates, plan.scheduleTemplates);
+          batch.insertAll(_db.scheduleInstances, plan.scheduleInstances);
+          batch.insertAll(_db.drafts, plan.drafts);
+          batch.insertAll(_db.settings, plan.settings);
+        });
+        await _db.customStatement(
+          "INSERT INTO diaries_fts(diaries_fts) VALUES('rebuild')",
+        );
+        await _db.customStatement(
+          "INSERT INTO notes_fts(notes_fts) VALUES('rebuild')",
+        );
+        await _db.seedMoodsIfEmpty();
+      });
+      return count;
+    } catch (_) {
+      for (final file in created) {
+        try {
+          await file.delete();
+        } on FileSystemException {
+          // 不掩盖原始错误。
+        }
+      }
+      rethrow;
+    }
+  }
+}
+
+/// 在清表或解压媒体之前完成版本、表结构和每行数据的校验。
+class BackupPlan {
+  final zip.Archive? archive;
+  late final DateTime? exportedAt;
+  late final List<DiariesRow> diaries;
+  late final List<DiaryNotebookRow> diaryNotebooks;
+  late final List<MoodsRow> moods;
+  late final List<MediaItemRow> mediaItems;
+  late final List<NotebookRow> notebooks;
+  late final List<NoteRow> notes;
+  late final List<TodoItemRow> todoItems;
+  late final List<TodoRow> todos;
+  late final List<ScheduleTemplateRow> scheduleTemplates;
+  late final List<ScheduleInstanceRow> scheduleInstances;
+  late final List<DraftRow> drafts;
+  late final List<SettingRow> settings;
+
+  BackupPlan._(String json, int currentVersion, [this.archive]) {
+    final data = jsonDecode(json);
+    if (data is! Map<String, dynamic> || data['schemaVersion'] is! int) {
+      throw const FormatException('请选择小满导出的备份文件');
+    }
+    final version = data['schemaVersion'] as int;
+    if (version < 1 || version > currentVersion) {
+      throw FormatException('暂不支持此备份版本（$version），请检查小满版本');
+    }
+    final timestamp = data['exportedAt'];
+    exportedAt = timestamp is String ? DateTime.tryParse(timestamp)?.toLocal() : null;
+
+    List<T> rows<T>(String key, T Function(Map<String, dynamic>) parse,
+        {bool optional = false}) {
+      if (optional && !data.containsKey(key)) return [];
+      final values = data[key];
+      if (values is! List) throw FormatException('备份不完整，缺少有效的 $key 数据');
+      final ids = <Object>{};
+      final result = <T>[];
+      for (final value in values) {
+        if (value is! Map<String, dynamic>) {
+          throw FormatException('备份中的 $key 数据格式不正确');
+        }
+        final id = value[key == 'settings' ? 'key' : 'id'];
+        if (id == null || !ids.add(id)) {
+          throw FormatException('备份中的 $key 记录缺少编号或重复');
+        }
+        try {
+          result.add(parse(value));
+        } on Object {
+          throw FormatException('备份中的 $key 第 ${result.length + 1} 条记录无效');
+        }
+      }
+      return result;
+    }
+
+    diaries = rows('diaries', (row) {
+      if (version < 2) row['tags'] ??= '';
+      if (version < 9) row['favorite'] ??= false;
+      if (version < 10) row['moodCheckin'] ??= false;
+      return DiariesRow.fromJson(row);
+    });
+    // v4 早期缺少日记本、草稿和设置，v5.0.0–5.0.3 曾漏导出独立待办。
+    diaryNotebooks = rows('diaryNotebooks', DiaryNotebookRow.fromJson, optional: version <= 3);
+    drafts = rows('drafts', DraftRow.fromJson, optional: version <= 3);
+    settings = rows('settings', SettingRow.fromJson, optional: version <= 3);
+    moods = rows('moods', MoodsRow.fromJson, optional: version < 4);
+    mediaItems = rows('mediaItems', MediaItemRow.fromJson);
+    notebooks = rows('notebooks', NotebookRow.fromJson);
+    notes = rows('notes', NoteRow.fromJson);
+    todoItems = rows('todoItems', TodoItemRow.fromJson);
+    todos = rows('todos', TodoRow.fromJson, optional: version <= 6);
+    scheduleTemplates = rows('scheduleTemplates', ScheduleTemplateRow.fromJson);
+    scheduleInstances = rows('scheduleInstances', ScheduleInstanceRow.fromJson);
+  }
 }

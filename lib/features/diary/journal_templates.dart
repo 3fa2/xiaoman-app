@@ -1,7 +1,4 @@
-/// 日记模板（v5.9.1，Day One templates 借鉴）：
-/// 内置结构化模板，编辑器一键插入正文，占位符创建时解析。
-/// 固定内置（零存储、零网络），后续可扩展用户自定义。
-
+/// 编辑器内置日记模板，插入正文时解析日期和星期占位符。
 class JournalTemplate {
   final String name;
   final String body; // 支持 {{日期}} {{星期}} 占位符

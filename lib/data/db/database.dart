@@ -29,7 +29,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase.forTesting(super.connection);
 
   @override
-  int get schemaVersion => 9;
+  int get schemaVersion => 10;
 
   static QueryExecutor _open() {
     return driftDatabase(name: 'trinity');
@@ -77,6 +77,10 @@ class AppDatabase extends _$AppDatabase {
           // v8 → v9：日记收藏星标
           if (from < 9) {
             await m.addColumn(diaries, diaries.favorite);
+          }
+          if (from < 10) {
+            // 已有记录没有来源信息，一律保留为普通日记。
+            await m.addColumn(diaries, diaries.moodCheckin);
           }
         },
       );
@@ -158,11 +162,21 @@ class AppDatabase extends _$AppDatabase {
     await customStatement('PRAGMA wal_checkpoint(FULL)');
   }
 
-  /// v1 → v2：日记标签进 LIKE 搜索（v3 起 diary 表有 tags 列）
+  // unicode61 将连续汉字视为一个词。中文和短查询统一按字面子串检索，
+  // 避免一次完整词命中遮住其他句子中的匹配结果。
+  static final _han = RegExp(r'\p{Script=Han}', unicode: true);
+
+  static bool _useFts(String query) =>
+      query.length >= 3 && !_han.hasMatch(query) &&
+      !query.contains('%') && !query.contains('_');
+
+  static String _substringPattern(String query) =>
+      "%${query.replaceAll('!', '!!').replaceAll('%', '!%').replaceAll('_', '!_')}%";
+
   Future<List<DiariesRow>> searchDiaries(String query) async {
     final q = query.trim();
     if (q.isEmpty) return const [];
-    if (q.length >= 3) {
+    if (_useFts(q)) {
       final rows = await customSelect(
         'SELECT d.* FROM diaries d JOIN diaries_fts f ON d.id = f.rowid '
         'WHERE diaries_fts MATCH ? AND d.deleted_at IS NULL '
@@ -172,11 +186,11 @@ class AppDatabase extends _$AppDatabase {
       ).map(_rowToDiary).get();
       if (rows.isNotEmpty) return rows;
     }
-    final like = '%$q%';
+    final like = _substringPattern(q);
     final rows = await customSelect(
       'SELECT * FROM diaries WHERE deleted_at IS NULL '
-      'AND (content LIKE ? OR title LIKE ? OR tags LIKE ?) '
-      'ORDER BY date_day DESC LIMIT 200',
+      "AND (content LIKE ? ESCAPE '!' OR title LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!') "
+      'ORDER BY date_day DESC, id DESC LIMIT 200',
       variables: [Variable(like), Variable(like), Variable(like)],
       readsFrom: {diaries},
     ).map(_rowToDiary).get();
@@ -186,7 +200,7 @@ class AppDatabase extends _$AppDatabase {
   Future<List<NoteRow>> searchNotes(String query) async {
     final q = query.trim();
     if (q.isEmpty) return const [];
-    if (q.length >= 3) {
+    if (_useFts(q)) {
       final rows = await customSelect(
         'SELECT n.* FROM notes n JOIN notes_fts f ON n.id = f.rowid '
         'WHERE notes_fts MATCH ? AND n.deleted_at IS NULL '
@@ -196,11 +210,11 @@ class AppDatabase extends _$AppDatabase {
       ).map(_rowToNote).get();
       if (rows.isNotEmpty) return rows;
     }
-    final like = '%$q%';
+    final like = _substringPattern(q);
     final rows = await customSelect(
       'SELECT * FROM notes WHERE deleted_at IS NULL '
-      'AND (content LIKE ? OR title LIKE ? OR tags LIKE ?) '
-      'ORDER BY updated_at DESC LIMIT 200',
+      "AND (content LIKE ? ESCAPE '!' OR title LIKE ? ESCAPE '!' OR tags LIKE ? ESCAPE '!') "
+      'ORDER BY updated_at DESC, id DESC LIMIT 200',
       variables: [Variable(like), Variable(like), Variable(like)],
       readsFrom: {notes},
     ).map(_rowToNote).get();
@@ -223,6 +237,7 @@ class AppDatabase extends _$AppDatabase {
         updatedAt: r.read<DateTime>('updated_at'),
         deletedAt: r.readNullable<DateTime>('deleted_at'),
         favorite: r.read<bool>('favorite'),
+        moodCheckin: r.read<bool>('mood_checkin'),
       );
 
   NoteRow _rowToNote(QueryRow r) => NoteRow(

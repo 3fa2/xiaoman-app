@@ -56,6 +56,8 @@ class _DiaryEditorScreenState extends ConsumerState<DiaryEditorScreen>
   final _tagCtrl = TextEditingController();
   bool _listening = false;
   bool _ready = false;
+  bool _detailsOpen = false;
+  bool _fromCheckin = false;
   int? _moodId;
   int? _notebookId; // 归属日记本
   late int _dateDay; // 日记归属日期（yyyyMMdd）：新建可补记，已有可改期
@@ -143,6 +145,7 @@ class _DiaryEditorScreenState extends ConsumerState<DiaryEditorScreen>
       _title.text = diary.title;
       _content.text = diary.content;
       _moodId = diary.moodId;
+      _fromCheckin = diary.moodCheckin;
       _tags = diary.tags;
       _notebookId = diary.notebookId;
       _dateDay = diary.dateDay;
@@ -490,10 +493,10 @@ class _DiaryEditorScreenState extends ConsumerState<DiaryEditorScreen>
     if (!ok || !mounted) return;
     setState(() => _listening = true);
     await _speech.listen(
-      localeId: 'zh_CN',
+      listenOptions: SpeechListenOptions(localeId: 'zh_CN', partialResults: false),
       onResult: (result) {
         final text = result.recognizedWords;
-        if (text.isNotEmpty && mounted) {
+        if (result.finalResult && text.isNotEmpty && mounted) {
           _content.text += text;
           _controller.onChanged(
             title: _title.text, content: _content.text, extra: _moodId,
@@ -507,6 +510,9 @@ class _DiaryEditorScreenState extends ConsumerState<DiaryEditorScreen>
   Widget build(BuildContext context) {
     final p = Theme.of(context).colorScheme;
     final moods = ref.watch(diaryRepoProvider).watchMoods();
+    final day = !_ready ? null : DateTime(
+      _dateDay ~/ 10000, (_dateDay ~/ 100) % 100, _dateDay % 100,
+    );
     final mediaStream = _entityId == null
         ? null
         : ref.watch(mediaRepoProvider).watchFor(MediaOwner.diary, _entityId!);
@@ -551,13 +557,88 @@ class _DiaryEditorScreenState extends ConsumerState<DiaryEditorScreen>
                         AppSpacing.page, 0, AppSpacing.page, AppSpacing.s24,
                       ),
                       children: [
+                        Row(
+                          children: [
+                            Flexible(
+                              child: TextButton.icon(
+                                onPressed: _pickDate,
+                                icon: const PhosphorIcon(PhosphorIconsRegular.calendarBlank, size: 18),
+                                label: Text(
+                                  DateFormat(day!.year == DateTime.now().year
+                                      ? 'M月d日 EEEE' : 'yyyy年M月d日', 'zh_CN').format(day),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: AppSpacing.s4),
+                            Expanded(
+                              child: StreamBuilder<List<Mood>>(
+                                stream: moods,
+                                builder: (context, snap) {
+                                  final current = snap.data?.where((m) => m.id == _moodId).firstOrNull;
+                                  final label = [
+                                    if (current != null) current.name,
+                                    if (_notebookId != null) '已归本',
+                                    if (_tags.isNotEmpty) '${_tags.length} 个标签',
+                                  ].join(' · ');
+                                  return Align(
+                                    alignment: Alignment.centerRight,
+                                    child: TextButton(
+                                      onPressed: () => setState(() => _detailsOpen = !_detailsOpen),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          if (current != null) ...[
+                                            MoodDot(color: MoodPalette.colorOf(
+                                              current.hue, dark: Theme.of(context).brightness == Brightness.dark,
+                                            )),
+                                            const SizedBox(width: AppSpacing.s8),
+                                          ],
+                                          Flexible(
+                                            child: Text(
+                                              label.isEmpty ? '心情与分类' : label,
+                                              maxLines: 1, overflow: TextOverflow.ellipsis,
+                                            ),
+                                          ),
+                                          const SizedBox(width: AppSpacing.s4),
+                                          PhosphorIcon(_detailsOpen ? PhosphorIconsRegular.caretUp :
+                                              PhosphorIconsRegular.caretDown, size: 14),
+                                        ],
+                                      ),
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_detailsOpen) ...[
+                          _NotebookRow(notebookId: _notebookId, onPick: _pickNotebook),
+                          _MoodRow(
+                            moods: moods,
+                            moodId: _moodId,
+                            onPick: (id) {
+                              setState(() => _moodId = id);
+                              _controller.onChanged(
+                                title: _title.text, content: _content.text, extra: id,
+                              );
+                            },
+                          ),
+                          _TagRow(tags: _tags, tagCtrl: _tagCtrl,
+                              onAdd: _addTag, onRemove: _removeTag),
+                        ],
+                        const Divider(height: AppSpacing.s16),
                         TextField(
                           controller: _title,
                           style: AppType.title.copyWith(color: p.onSurface),
                           // 不用浮动 label（theme 全局 always 会被长文案裁切），
                           // 改 hint：输入后消失，语义不变
                           decoration: const InputDecoration(
-                            hintText: '标题（可不填，留空显示日期）',
+                            hintText: '标题（选填）',
+                            contentPadding: EdgeInsets.symmetric(vertical: AppSpacing.s8),
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
                             floatingLabelBehavior: FloatingLabelBehavior.never,
                             filled: false,
                             fillColor: Colors.transparent,
@@ -581,75 +662,19 @@ class _DiaryEditorScreenState extends ConsumerState<DiaryEditorScreen>
                               );
                             },
                           ),
-                        // 日期行：新建可补记任意过去日期，已有可改期（≤ 今天）
-                        InkWell(
-                          borderRadius: BorderRadius.circular(AppRadii.rMd),
-                          onTap: _pickDate,
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                              vertical: AppSpacing.s8,
-                            ),
-                            child: Row(
-                              children: [
-                                PhosphorIcon(
-                                  PhosphorIconsRegular.calendarBlank,
-                                  size: 20,
-                                  color: p.onSurfaceVariant,
-                                ),
-                                const SizedBox(width: AppSpacing.s8),
-                                Text(
-                                  '记在 ${DateFormat('M月d日 EEEE', 'zh_CN').format(DateTime(
-                                    _dateDay ~/ 10000,
-                                    (_dateDay ~/ 100) % 100,
-                                    _dateDay % 100,
-                                  ))}',
-                                  style: AppType.label.copyWith(
-                                    color: _dateDay == _todayInt()
-                                        ? p.onSurfaceVariant
-                                        : p.primary,
-                                  ),
-                                ),
-                                const Spacer(),
-                                PhosphorIcon(
-                                  PhosphorIconsRegular.caretDown,
-                                  size: 16,
-                                  color: p.onSurfaceVariant,
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                        _NotebookRow(
-                          notebookId: _notebookId,
-                          onPick: _pickNotebook,
-                        ),
-                        _MoodRow(
-                          moods: moods,
-                          moodId: _moodId,
-                          onPick: (id) {
-                            setState(() => _moodId = id);
-                            _controller.onChanged(
-                              title: _title.text,
-                              content: _content.text,
-                              extra: id,
-                            );
-                          },
-                        ),
-                        _TagRow(
-                          tags: _tags,
-                          tagCtrl: _tagCtrl,
-                          onAdd: _addTag,
-                          onRemove: _removeTag,
-                        ),
-                        const SizedBox(height: AppSpacing.withinBlock),
+                        const SizedBox(height: AppSpacing.s8),
                         TextField(
                           controller: _content,
+                          autofocus: widget.diaryId == null || _fromCheckin,
                           style: AppType.bodyLoose.copyWith(color: p.onSurface),
                           maxLines: null,
                           minLines: 8,
                           keyboardType: TextInputType.multiline,
                           decoration: const InputDecoration(
-                            labelText: '正文',
+                            hintText: '写下此刻的想法…',
+                            contentPadding: EdgeInsets.symmetric(vertical: AppSpacing.s8),
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
                             filled: false,
                             fillColor: Colors.transparent,
                             border: InputBorder.none,
@@ -805,12 +830,14 @@ class _NotebookRow extends ConsumerWidget {
                   color: p.onSurfaceVariant,
                 ),
                 const SizedBox(width: AppSpacing.s8),
-                Text(
-                  current == null ? '归入日记本' : current.name,
-                  style: AppType.label.copyWith(
-                    color: current == null
-                        ? p.onSurfaceVariant
-                        : (dark ? p.onSurface : p.primary),
+                Flexible(
+                  child: Text(
+                    current?.name ?? '归入日记本',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.label.copyWith(
+                      color: current == null ? p.onSurfaceVariant : (dark ? p.onSurface : p.primary),
+                    ),
                   ),
                 ),
                 if (current != null) ...[
@@ -936,25 +963,18 @@ class _MoodRow extends StatelessWidget {
                   color: p.onSurfaceVariant,
                 ),
                 const SizedBox(width: AppSpacing.s8),
-                Text(
-                  current == null ? '记个心情' : current.name,
-                  style: AppType.label.copyWith(
-                    color: current == null
-                        ? p.onSurfaceVariant
-                        : (dark ? p.onSurface : p.primary),
+                if (current != null) ...[
+                  MoodDot(color: MoodPalette.colorOf(current.hue, dark: dark)),
+                  const SizedBox(width: AppSpacing.s8),
+                ],
+                Expanded(
+                  child: Text(
+                    current?.name ?? '记个心情',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: AppType.label.copyWith(color: p.onSurfaceVariant),
                   ),
                 ),
-                if (current != null) ...[
-                  const SizedBox(width: AppSpacing.s8),
-                  Text(
-                    current.name,
-                    style: AppType.label.copyWith(
-                      color: MoodPalette.colorOf(current.hue, dark: dark),
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                ],
-                const Spacer(),
                 PhosphorIcon(
                   PhosphorIconsRegular.caretDown,
                   size: 16,
@@ -1212,13 +1232,10 @@ class _TagRow extends StatelessWidget {
               ],
             ),
           ),
-          GestureDetector(
-            onTap: () => _sheet(context),
-            child: PhosphorIcon(
-              PhosphorIconsRegular.plusCircle,
-              size: 20,
-              color: p.onSurfaceVariant,
-            ),
+          TextButton.icon(
+            onPressed: () => _sheet(context),
+            icon: PhosphorIcon(PhosphorIconsRegular.plusCircle, size: 18, color: p.primary),
+            label: const Text('添加标签'),
           ),
         ],
       ),

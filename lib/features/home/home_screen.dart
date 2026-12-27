@@ -13,10 +13,10 @@ import '../../domain/models/diary.dart';
 import '../../domain/models/schedule.dart';
 import '../../domain/models/todo.dart';
 import '../../domain/services/rrule_service.dart';
+import '../diary/journal_prompts.dart';
 import '../shared/widgets.dart';
 
-/// 首页 · S2 Bento（v5.0.1）：全宽心情卡 + 左「今日日记」右「日程/待办」不等高网格。
-/// 骨架无彩色：卡片只灰阶，彩色只在心情点/日程块内（v4 设计三铁律）。
+/// 首页按记录顺序排列，日记保留整行宽度，日程和待办并排显示。
 class HomeScreen extends ConsumerWidget {
   const HomeScreen({super.key});
 
@@ -39,6 +39,7 @@ class HomeScreen extends ConsumerWidget {
         ),
         actions: [
           IconButton(
+            tooltip: '设置',
             onPressed: () => context.openSettings(),
             icon: PhosphorIcon(
               PhosphorIconsRegular.gear,
@@ -61,37 +62,26 @@ class HomeScreen extends ConsumerWidget {
             child: _MoodBento(moods: moods, diaries: diaries),
           ),
           const SizedBox(height: AppSpacing.s12),
-          // ② 不等高网格：左「今日日记」高卡 + 右「日程/待办」竖排
+          StaggeredEntrance(
+            index: 1,
+            child: _TodayDiariesBento(stream: diaries, moods: moods),
+          ),
+          const SizedBox(height: AppSpacing.s12),
           IntrinsicHeight(
             child: Row(
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 Expanded(
-                  flex: 3,
                   child: StaggeredEntrance(
-                    index: 1,
-                    child: _TodayDiariesBento(stream: diaries, moods: moods),
+                    index: 2,
+                    child: _ScheduleBento(stream: blocks),
                   ),
                 ),
                 const SizedBox(width: AppSpacing.s12),
                 Expanded(
-                  flex: 2,
-                  child: Column(
-                    children: [
-                      Expanded(
-                        child: StaggeredEntrance(
-                          index: 2,
-                          child: _ScheduleBento(stream: blocks),
-                        ),
-                      ),
-                      const SizedBox(height: AppSpacing.s12),
-                      Expanded(
-                        child: StaggeredEntrance(
-                          index: 3,
-                          child: _TodoBento(stream: todos),
-                        ),
-                      ),
-                    ],
+                  child: StaggeredEntrance(
+                    index: 3,
+                    child: _TodoBento(stream: todos),
                   ),
                 ),
               ],
@@ -136,22 +126,25 @@ class _CardHead extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Theme.of(context).colorScheme;
-    return Padding(
+    return Container(
+      width: double.infinity,
       padding: padding,
-      child: Row(
+      child: Wrap(
+        alignment: WrapAlignment.spaceBetween,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        spacing: AppSpacing.s4,
+        runSpacing: AppSpacing.s8,
         children: [
-          Text(
-            title,
-            style: AppType.headline.copyWith(color: p.onSurface),
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(title, style: AppType.headline.copyWith(color: p.onSurface)),
+              if (sub != null) ...[
+                const SizedBox(width: AppSpacing.s8),
+                Text(sub!, style: AppType.caption.copyWith(color: p.onSurfaceVariant)),
+              ],
+            ],
           ),
-          if (sub != null) ...[
-            const SizedBox(width: AppSpacing.s8),
-            Text(
-              sub!,
-              style: AppType.caption.copyWith(color: p.onSurfaceVariant),
-            ),
-          ],
-          const Spacer(),
           if (trailing != null) trailing!,
         ],
       ),
@@ -223,17 +216,10 @@ class _MoodCheckinState extends ConsumerState<_MoodCheckin> {
             final isToday = _target == today;
             final isYesterday = _target == yesterday;
             final targetDay = _dayKey(_target);
-            final targetDiaries = all
-                .where((d) => d.dateDay == targetDay)
-                .toList()
-              // 排序后 withMood 与「无心情时的写入兜底」都取最新一篇，
-              // 读写目标一致（兜底此前未排序，心情会挂到最旧一篇）
-              ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-            // 同日多篇：取最新创建且带心情的一篇作为"当日心情"
-            final withMood =
-                targetDiaries.where((d) => d.moodId != null).toList();
-            final current =
-                withMood.isEmpty ? null : withMood.first.moodId;
+            final withMood = all
+                .where((d) => d.dateDay == targetDay && d.moodId != null)
+                .toList()..sort(Diary.newestFirst);
+            final current = withMood.firstOrNull?.moodId;
             return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -270,44 +256,39 @@ class _MoodCheckinState extends ConsumerState<_MoodCheckin> {
                   dark: dark,
                 ),
                 const SizedBox(height: AppSpacing.s12),
-                Wrap(
-                  spacing: AppSpacing.s8,
-                  runSpacing: AppSpacing.s8,
-                  children: [
-                    for (final m in moods)
-                      _MoodChip(
-                        mood: m,
-                        selected: current == m.id,
-                        dark: dark,
-                        onTap: () async {
-                          // 写入目标必须与上方读取目标一致（最新创建且带心情的一篇），
-                          // 否则同日多篇时点心情会写进旧日记、界面看起来"没反应"
-                          final target = withMood.isNotEmpty
-                              ? withMood.first
-                              : (targetDiaries.isEmpty
-                                  ? null
-                                  : targetDiaries.first);
-                          final repo = ref.read(diaryRepoProvider);
-                          if (target == null) {
-                            // 当日无日记：先建一条，只记心情（补记落到目标日）
-                            final id = await repo.save(
-                              id: null,
-                              title: '',
-                              content: '',
-                              extra: m.id,
-                              dateDay: targetDay,
-                            );
-                            await repo.setMood(diaryId: id, moodId: m.id);
-                          } else {
-                            await repo.setMood(
-                              diaryId: target.id,
-                              moodId: current == m.id ? null : m.id,
-                            );
-                          }
-                        },
-                      ),
-                  ],
-                ),
+                LayoutBuilder(builder: (context, bounds) {
+                  // 给每个心情同样的宽度，选中时只在原位切换圆点和勾。
+                  final text = MediaQuery.textScalerOf(context).scale(14);
+                  final columns = bounds.maxWidth >= 4 * (text * 2 + 28) + 24 ? 4 : 2;
+                  final width = (bounds.maxWidth - (columns - 1) * AppSpacing.s8) / columns;
+                  return Wrap(
+                    spacing: AppSpacing.s8,
+                    runSpacing: AppSpacing.s8,
+                    children: [
+                      for (final m in moods)
+                        SizedBox(
+                          width: width,
+                          child: _MoodChip(
+                            mood: m,
+                            selected: current == m.id,
+                            dark: dark,
+                            onTap: () async {
+                              try {
+                                await ref.read(diaryRepoProvider).checkInMood(
+                                  dateDay: targetDay, moodId: m.id, toggle: true,
+                                );
+                              } catch (_) {
+                                if (!context.mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  const SnackBar(content: Text('心情保存失败，请重试')),
+                                );
+                              }
+                            },
+                          ),
+                        ),
+                    ],
+                  );
+                }),
               ],
             );
           },
@@ -338,7 +319,7 @@ class _DayToggle extends StatelessWidget {
         duration: MotionDuration.fast,
         curve: MotionCurve.standard,
         padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.s12, vertical: AppSpacing.s4,
+          horizontal: AppSpacing.s8, vertical: AppSpacing.s8,
         ),
         decoration: BoxDecoration(
           color: selected ? p.primary : p.surfaceContainerHighest,
@@ -389,7 +370,7 @@ class _MoodWeekStrip extends StatelessWidget {
               final withMood = dayDiaries
                   .where((x) => x.moodId != null)
                   .toList()
-                ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+                ..sort(Diary.newestFirst);
               final moodId = withMood.isEmpty ? null : withMood.first.moodId;
               final mood = moodId == null ? null : moodMap[moodId];
               final isToday = i == 0;
@@ -450,55 +431,51 @@ class _MoodChip extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = Theme.of(context).colorScheme;
     final color = MoodPalette.colorOf(mood.hue, dark: dark);
-    return PressableScale(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: AnimatedScale(
-      duration: MotionDuration.base,
-      curve: MotionCurve.standard,
-      scale: selected ? 1.05 : 1.0,
-      child: AnimatedContainer(
-        duration: MotionDuration.base,
-        curve: MotionCurve.standard,
-        padding: const EdgeInsets.symmetric(
-          horizontal: AppSpacing.s12, vertical: AppSpacing.s8,
-        ),
-        decoration: BoxDecoration(
-          color: selected ? p.primaryContainer : p.surfaceContainerHighest,
-          borderRadius: BorderRadius.circular(AppRadii.rSm),
-          // 选中态用心情色描边，打卡结果一眼可见
-          border: Border.all(
-            color: selected ? color : Colors.transparent,
-            width: 1.5,
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: PressableScale(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: AnimatedContainer(
+          duration: MotionDuration.base,
+          curve: MotionCurve.standard,
+          constraints: const BoxConstraints(minHeight: 42),
+          padding: const EdgeInsets.symmetric(
+            horizontal: AppSpacing.s4, vertical: AppSpacing.s8,
           ),
-        ),
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            MoodDot(color: color, size: selected ? 10 : 8),
-            const SizedBox(width: AppSpacing.s8),
-            Text(
-              mood.name,
-              style: AppType.label.copyWith(
-                color: selected
-                    ? (dark ? p.onSurface : p.primary)
-                    : p.onSurfaceVariant,
-                fontWeight: selected ? FontWeight.w600 : null,
+          decoration: BoxDecoration(
+            color: selected ? color.withAlpha(dark ? 55 : 32) : p.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(AppRadii.rMd),
+            border: Border.all(color: selected ? color : Colors.transparent, width: 1.5),
+          ),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              SizedBox.square(
+                dimension: 14,
+                child: Center(
+                  child: selected
+                      ? PhosphorIcon(PhosphorIconsRegular.check, size: 14, color: p.onSurface)
+                      : MoodDot(color: color, size: 8),
+                ),
               ),
-            ),
-            if (selected) ...[
               const SizedBox(width: AppSpacing.s4),
-              PhosphorIcon(
-                PhosphorIconsFill.check,
-                size: 12,
-                color: dark ? p.onSurface : p.primary,
+              Flexible(
+                child: Text(
+                  mood.name,
+                  overflow: TextOverflow.ellipsis,
+                  style: AppType.label.copyWith(
+                    color: selected ? p.onSurface : p.onSurfaceVariant,
+                    fontWeight: selected ? FontWeight.w600 : null,
+                  ),
+                ),
               ),
             ],
-          ],
+          ),
         ),
-      ),
       ),
     );
   }
@@ -529,11 +506,15 @@ class _TodayDiariesBento extends ConsumerWidget {
             final list = (snap.data ?? const <Diary>[])
                 .where((d) => d.dateDay == todayDay)
                 .toList()
-              ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+              ..sort(Diary.newestFirst);
             final shown = list.take(4).toList();
+            final checkin = list.where((d) => d.moodCheckin && d.moodId != null).firstOrNull;
+            final mood = moodMap[checkin?.moodId];
+            final onlyMood = checkin != null && list.length == 1;
+            void write() => context.openDiaryEditor(checkin?.id);
 
             return _BentoCard(
-              onTap: shown.isEmpty ? () => context.openDiaryEditor() : null,
+              onTap: shown.isEmpty || onlyMood ? write : null,
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
@@ -549,31 +530,24 @@ class _TodayDiariesBento extends ConsumerWidget {
                       },
                     ),
                   ),
-                  if (shown.isEmpty)
-                    Expanded(
-                      child: Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            PhosphorIcon(
-                              PhosphorIconsRegular.penNib,
-                              size: 22,
-                              color: p.onSurfaceVariant,
-                            ),
-                            const SizedBox(height: AppSpacing.s8),
-                            Text(
-                              '今天还没记',
-                              style: AppType.body
-                                  .copyWith(color: p.onSurfaceVariant),
-                            ),
-                            const SizedBox(height: AppSpacing.s4),
-                            Text(
-                              '点这里写一篇',
-                              style: AppType.caption
-                                  .copyWith(color: p.onSurfaceVariant),
-                            ),
+                  if (shown.isEmpty || onlyMood)
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: AppSpacing.s12),
+                      child: Row(
+                        children: [
+                          if (mood != null) ...[
+                            MoodDot(color: MoodPalette.colorOf(
+                              mood.hue, dark: Theme.of(context).brightness == Brightness.dark,
+                            )),
+                            const SizedBox(width: AppSpacing.s8),
                           ],
-                        ),
+                          Expanded(
+                            child: Text(
+                              mood == null ? promptOfDay(now) : '此刻感到「${mood.name}」',
+                              style: AppType.bodyLoose.copyWith(color: p.onSurfaceVariant),
+                            ),
+                          ),
+                        ],
                       ),
                     )
                   else
@@ -587,6 +561,17 @@ class _TodayDiariesBento extends ConsumerWidget {
                       if (i != shown.length - 1)
                         const Divider(height: 1, indent: 0),
                     ],
+                  if (shown.isNotEmpty && !onlyMood)
+                    const SizedBox(height: AppSpacing.s8),
+                  SizedBox(
+                    width: double.infinity,
+                    child: FilledButton.icon(
+                      onPressed: write,
+                      icon: const PhosphorIcon(PhosphorIconsRegular.penNib, size: 19),
+                      label: Text(checkin != null ? '写下这一刻' :
+                          (shown.isEmpty ? '点这里写一篇' : '再写一篇')),
+                    ),
+                  ),
                 ],
               ),
             );
@@ -622,7 +607,8 @@ class _DiaryLine extends StatelessWidget {
             ],
             Expanded(
               child: Text(
-                diary.title.isEmpty ? diary.summary : diary.title,
+                diary.title.isNotEmpty ? diary.title :
+                    (diary.summary.isNotEmpty ? diary.summary : '查看记录'),
                 style: AppType.body.copyWith(
                   color: p.onSurface,
                   fontWeight: FontWeight.w500,
@@ -694,7 +680,7 @@ class _ScheduleBento extends StatelessWidget {
                   Padding(
                     padding: const EdgeInsets.only(bottom: 5),
                     child: Text(
-                      '项待办',
+                      '项安排',
                       style: AppType.caption.copyWith(
                         color: p.onSurfaceVariant,
                       ),
@@ -769,7 +755,7 @@ class _TodoBento extends StatelessWidget {
               const SizedBox(height: AppSpacing.s4),
               Text(
                 shown.isEmpty
-                    ? '全部完成'
+                    ? ((snap.data?.isEmpty ?? true) ? '还没有待办' : '全部完成')
                     : shown.map((t) => t.title).join(' · '),
                 style: AppType.caption.copyWith(color: p.onSurfaceVariant),
                 maxLines: 1,

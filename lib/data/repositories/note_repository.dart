@@ -189,7 +189,7 @@ class NoteRepositoryImpl with DraftMixin implements NoteRepository {
     }
     await (_db.update(_db.notes)..where((n) => n.id.equals(id))).write(
       NotesCompanion(
-        deletedAt: Value(null),
+        deletedAt: const Value(null),
         notebookId: Value(notebookId),
         updatedAt: Value(DateTime.now()),
       ),

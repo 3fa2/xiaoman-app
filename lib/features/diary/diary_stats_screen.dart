@@ -230,7 +230,7 @@ class _Heatmap extends ConsumerWidget {
     final byDay = <int, int?>{};
     final daySet = <int>{};
     final chronological = [...diaries]
-      ..sort((a, b) => a.createdAt.compareTo(b.createdAt));
+      ..sort((a, b) => Diary.newestFirst(b, a));
     for (final d in chronological) {
       daySet.add(d.dateDay);
       if (d.moodId != null) byDay[d.dateDay] = d.moodId;
@@ -267,13 +267,11 @@ class _Heatmap extends ConsumerWidget {
       children: [
         SingleChildScrollView(
           scrollDirection: Axis.horizontal,
-          reverse: true, // children[0] 贴右缘：初始即露出最新的本周
+          reverse: true, // 首屏对齐右端，Row 本身仍按从左到右排列
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // 新→旧遍历（w 1→26）：children[0] = 本周（reverse 下贴右缘、
-              // 初始可见），最旧周在列表最左，向左滚动回看
-              for (var w = 1; w <= weeks; w++)
+              for (var w = weeks; w >= 1; w--)
                 Column(
                   children: [
                     for (var dow = 0; dow < 7; dow++)

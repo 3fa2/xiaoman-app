@@ -150,14 +150,13 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                   title: '清空全部已完成？',
                   message: '所有已完成事项将被删除，找不回来',
                 );
-                if (!ok) return;
+                if (!ok || !mounted) return;
                 final count = await ref.read(todoRepoProvider).clearDone();
+                if (!context.mounted) return;
                 _syncReminders();
-                if (mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(content: Text('已清空 $count 条已完成')),
-                  );
-                }
+                ScaffoldMessenger.of(context).showSnackBar(
+                  SnackBar(content: Text('已清空 $count 条已完成')),
+                );
                 return;
               }
               await _setSort(v as _SortBy);
@@ -278,7 +277,7 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                 children: [
                   if (celebrate) ...[
                     const SizedBox(height: AppSpacing.s12),
-                    Center(
+                    const Center(
                       child: ConfettiBurst(size: 150),
                     ),
                     Text(
@@ -389,8 +388,8 @@ class _TodoScreenState extends ConsumerState<TodoScreen> {
                             onDismissed: (_) async {
                               HapticFeedback.mediumImpact();
                               await ref.read(todoRepoProvider).delete(t.id);
+                              if (!context.mounted) return;
                               _syncReminders();
-                              if (!mounted) return;
                               ScaffoldMessenger.of(context).showSnackBar(
                                 SnackBar(
                                   content: Text('已删除「${t.title}」'),

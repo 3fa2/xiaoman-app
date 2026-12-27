@@ -1,14 +1,8 @@
-import 'package:animations/animations.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 
-import '../design/motion.dart';
-
-/// 底部导航 4 tab：首页 / 日记 / 待办 / 备忘。
-/// v5.0：日程从 tab 摘除（功能保留，入口在设置页），新增独立待办。
-/// Tab 切换 = Fade-Through（平级 tab 无方向关系，横滑是错误隐喻且与返回手势冲突）。
-/// branches 由 StatefulShellRoute.indexedStack 保活，转场期间内容子树零重建。
+/// 四个分支共享同一个导航容器，由 StatefulShellRoute 保留各自的页面栈。
 class AppShell extends StatelessWidget {
   const AppShell({super.key, required this.shell});
 
@@ -24,22 +18,10 @@ class AppShell extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = Theme.of(context).colorScheme;
+    final editingDiary = GoRouterState.of(context).uri.path.startsWith('/diary/edit');
     return Scaffold(
-      body: PageTransitionSwitcher(
-        duration: MotionDuration.page,
-        transitionBuilder: (child, animation, secondaryAnimation) =>
-            FadeThroughTransition(
-          animation: animation,
-          secondaryAnimation: secondaryAnimation,
-          fillColor: Colors.transparent,
-          child: child,
-        ),
-        child: KeyedSubtree(
-          key: ValueKey(shell.currentIndex),
-          child: shell,
-        ),
-      ),
-      bottomNavigationBar: NavigationBar(
+      body: shell,
+      bottomNavigationBar: editingDiary ? null : NavigationBar(
         selectedIndex: shell.currentIndex,
         onDestinationSelected: (i) => shell.goBranch(
           i,

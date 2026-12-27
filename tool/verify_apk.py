@@ -48,6 +48,25 @@ def main():
         ok = False
     else:
         print('[OK] libflutter.so:', ', '.join(n.split('/')[1] for n in libflutter))
+    # 增量构建可能仅打入 AOT 和引擎，遗漏 SQLite、字体或整个资源目录。
+    required = [
+        'assets/flutter_assets/AssetManifest.bin',
+        'assets/flutter_assets/NativeAssetsManifest.json',
+        'assets/flutter_assets/FontManifest.json',
+        'assets/flutter_assets/CHANGELOG.md',
+        'assets/flutter_assets/third_party/fonts/PlusJakartaSans.ttf',
+        'assets/flutter_assets/packages/phosphor_flutter/lib/fonts/Phosphor.ttf',
+    ]
+    for abi in ('arm64-v8a', 'armeabi-v7a', 'x86_64'):
+        for library in ('libapp.so', 'libflutter.so', 'libsqlite3.so'):
+            required.append(f'lib/{abi}/{library}')
+    missing = [name for name in required if name not in names or not z.getinfo(name).file_size]
+    if missing:
+        print('[FAIL] 缺失或空文件:', ', '.join(missing))
+        ok = False
+    else:
+        print('[OK] Flutter 资源、字体、更新记录和三种架构的 SQLite 库齐全')
+    z.close()
     sys.exit(0 if ok else 1)
 
 

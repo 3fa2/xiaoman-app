@@ -23,6 +23,8 @@ class Diaries extends Table {
   DateTimeColumn get updatedAt => dateTime()();
   DateTimeColumn get deletedAt => dateTime().nullable()(); // v7 回收站：非空=已删
   BoolColumn get favorite => boolean().withDefault(const Constant(false))(); // v9 收藏星标
+  /// 仅首页或桌面打卡新建的占位记录，编辑后即转为普通日记。
+  BoolColumn get moodCheckin => boolean().withDefault(const Constant(false))();
 }
 
 /// ①b 日记本：用户自建分类（v4.3 新增，碎碎念/认知日记/…）

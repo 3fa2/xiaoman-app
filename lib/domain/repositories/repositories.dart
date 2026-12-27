@@ -47,6 +47,8 @@ abstract interface class DiaryRepository implements EditorRepository {
   Stream<List<Diary>> watchByDateIn(int dateDay, int? notebookId);
   Future<Diary?> getById(int id);
   Future<void> setMood({required int diaryId, required int? moodId});
+  /// 首页可点按取消，桌面重复投递同一心情时保持选中。
+  Future<void> checkInMood({required int dateDay, required int moodId, required bool toggle});
   Future<void> setTags({required int diaryId, required List<String> tags});
   Future<void> setNotebook({required int diaryId, required int? notebookId});
   Future<void> setFavorite({required int diaryId, required bool favorite}); // v9 收藏星标

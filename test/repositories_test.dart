@@ -599,48 +599,6 @@ void main() {
   });
 
   group('BackupService 导入', () {
-    /// 构造与 exportAllJson 输出同构的 JSON（不经文件系统，测试可直接驱动）
-    Future<String> buildExportLikeJson() async {
-      final data = <String, dynamic>{
-        'schemaVersion': db.schemaVersion,
-        'exportedAt': DateTime.now().toIso8601String(),
-        'diaries': (await db.select(db.diaries).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'diaryNotebooks': (await db.select(db.diaryNotebooks).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'moods': (await db.select(db.moods).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'mediaItems': (await db.select(db.mediaItems).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'notebooks': (await db.select(db.notebooks).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'notes': (await db.select(db.notes).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'todoItems': (await db.select(db.todoItems).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'scheduleTemplates': (await db.select(db.scheduleTemplates).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'scheduleInstances': (await db.select(db.scheduleInstances).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'drafts': (await db.select(db.drafts).get())
-            .map((r) => r.toJson())
-            .toList(),
-        'settings': (await db.select(db.settings).get())
-            .map((r) => r.toJson())
-            .toList(),
-      };
-      return jsonEncode(data);
-    }
-
     test('roundtrip：导出结构 JSON → 覆盖导入 → 数据完整 + FTS 可搜', () async {
       final diaryRepo = DiaryRepositoryImpl(db);
       final noteRepo = NoteRepositoryImpl(db);
@@ -679,7 +637,7 @@ void main() {
       );
 
       // 2. 导出同构 JSON
-      final json = await buildExportLikeJson();
+      final json = await BackupServiceImpl(db).exportAllJsonString();
 
       // 3. 弄脏库：导入后这些应该全部消失（覆盖恢复语义）
       await diaryRepo.save(
@@ -744,21 +702,34 @@ void main() {
       expect(await settingsRepo.get('theme_mode'), 'dark');
     });
 
-    test('空 JSON（缺表键）→ 清空不炸 + 心情种子自动补回', () async {
-      final diaryRepo = DiaryRepositoryImpl(db);
-      await diaryRepo.save(
-        id: null, title: '旧数据', content: 'x', extra: null,
-      );
+    test('拒绝无关、缺表、未知版本或坏行 JSON，保留原记录与索引', () async {
+      final repo = DiaryRepositoryImpl(db);
+      await repo.save(id: null, title: '旧数据', content: 'original', extra: null);
       final backup = BackupServiceImpl(db);
-      final stat = await backup.importFromJsonString('{}');
-      expect(stat.diaries, 0);
-      expect(stat.notes, 0);
-      expect(stat.schedules, 0);
-      expect(await db.select(db.diaries).get(), isEmpty);
-      // moods 不在 JSON 里 → 种子自动补回 8 个，心情打卡不至于没得选
-      expect((await diaryRepo.watchMoods().first).length, 8);
-      // FTS rebuild 对空表不炸
-      expect(await db.searchDiaries('随便搜'), isEmpty);
+      final valid = jsonDecode(await backup.exportAllJsonString()) as Map<String, dynamic>;
+      for (final data in [
+        {},
+        {'theme': 'light'},
+        {...valid}..remove('notes'),
+        {...valid}..remove('todos'),
+        {...valid, 'schemaVersion': db.schemaVersion + 1},
+        {...valid, 'diaries': [{'id': 1}]},
+        {...valid, 'notes': 'not a list'},
+        {...valid, 'diaries': [...valid['diaries'], ...valid['diaries']]},
+      ]) {
+        await expectLater(backup.importFromJsonString(jsonEncode(data)), throwsFormatException);
+        expect((await db.searchDiaries('original')).single.title, '旧数据');
+      }
+    });
+
+    test('合法的空备份可以覆盖恢复，心情表为空时补回预设', () async {
+      final backup = BackupServiceImpl(db);
+      final valid = jsonDecode(await backup.exportAllJsonString()) as Map<String, dynamic>;
+      valid['moods'] = [];
+      await DiaryRepositoryImpl(db).save(id: null, title: '临时', content: 'x', extra: null);
+      final stats = await backup.importFromJsonString(jsonEncode(valid));
+      expect(stats.diaries, 0);
+      expect(await db.select(db.moods).get(), hasLength(8));
     });
   });
 }

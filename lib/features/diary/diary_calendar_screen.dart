@@ -383,7 +383,7 @@ class _DiaryCalendarScreenState extends ConsumerState<DiaryCalendarScreen> {
                           PhosphorIconsRegular.stack,
                           color: p.primary,
                         ),
-                        title: Text('所有日记'),
+                        title: const Text('所有日记'),
                         selected: _notebookFilter == null,
                         onTap: () => _applyFilter(null, '所有日记'),
                       ),

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:synchronized/synchronized.dart';
 
 import '../../domain/repositories/repositories.dart';
 import '../db/database.dart';
@@ -118,9 +119,12 @@ class AutoBackupService {
     }
   }
 
-  /// 立即备份一份（设置页"立即备份"按钮 / 启动共用）。
-  /// 私有目录照写；配置了用户目录则再同步一份（写失败不影响私有份）。
-  Future<String> runNow() async {
+  static final _writeLock = Lock();
+
+  /// 手动、启动与恢复前快照共用一个写入队列，避免同时轮转文件。
+  Future<String> runNow() => _writeLock.synchronized(_writeBackup);
+
+  Future<String> _writeBackup() async {
     final content = await BackupServiceImpl(_db).exportAllJsonString();
     final dir = await _dir();
     final n = DateTime.now();
@@ -128,9 +132,23 @@ class AutoBackupService {
         '${n.month.toString().padLeft(2, '0')}'
         '${n.day.toString().padLeft(2, '0')}'
         '-${n.hour.toString().padLeft(2, '0')}'
-        '${n.minute.toString().padLeft(2, '0')}';
-    final file = File(p.join(dir.path, 'auto-backup-$stamp.json'));
-    await file.writeAsString(content, flush: true);
+        '${n.minute.toString().padLeft(2, '0')}'
+        '${n.second.toString().padLeft(2, '0')}';
+    // 秒内用微秒区分；即使时钟回拨或时间精度不足也不覆盖已有快照。
+    var suffix = n.millisecond * 1000 + n.microsecond;
+    late File file;
+    do {
+      final name = 'auto-backup-$stamp-${suffix.toString().padLeft(6, '0')}.json';
+      file = File(p.join(dir.path, name));
+      suffix++;
+    } while (await file.exists());
+    final pending = File('${file.path}.part');
+    try {
+      await pending.writeAsString(content, flush: true);
+      await pending.rename(file.path);
+    } finally {
+      if (await pending.exists()) await pending.delete();
+    }
     await _prune(dir);
     // 用户目录同步（v5.8）：授权可能已失效（网盘被卸/目录被删），
     // 失败记录到设置（设置页展示），不影响私有份
@@ -138,11 +156,11 @@ class AutoBackupService {
     if (treeUri != null && treeUri.isNotEmpty) {
       var ok = false;
       try {
-        final name = 'auto-backup-$stamp.json';
+        final name = p.basename(file.path);
         await _writeToTree(treeUri, name, content);
         final names = await _listTree(treeUri);
         final backups =
-            names.where((n) => n.startsWith('auto-backup-')).toList()..sort();
+            names.where(_isSnapshot).toList()..sort();
         for (final old in backups
             .reversed
             .skip(keep)) {
@@ -172,13 +190,19 @@ class AutoBackupService {
     }
   }
 
+  static final _filePattern = RegExp(
+    r'^auto-backup-\d{8}-\d{4}(?:\d{2}-\d{6,})?\.json$',
+  );
+
+  static bool _isSnapshot(String name) => _filePattern.hasMatch(name);
+
   /// 备份文件列表（新→旧）
   Future<List<File>> listBackups() async {
     final dir = await _dir();
     if (!await dir.exists()) return const [];
     final files =
         (await dir.list().toList()).whereType<File>().where((f) {
-          return p.extension(f.path) == '.json';
+          return _isSnapshot(p.basename(f.path));
         }).toList()
           ..sort((a, b) => b.path.compareTo(a.path)); // 文件名含时间戳，字典序=时间序
     return files;

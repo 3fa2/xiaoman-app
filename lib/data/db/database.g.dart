@@ -84,6 +84,16 @@ class $DiariesTable extends Diaries with TableInfo<$DiariesTable, DiariesRow> {
       defaultConstraints:
           GeneratedColumn.constraintIsAlways('CHECK ("favorite" IN (0, 1))'),
       defaultValue: const Constant(false));
+  static const VerificationMeta _moodCheckinMeta =
+      const VerificationMeta('moodCheckin');
+  @override
+  late final GeneratedColumn<bool> moodCheckin = GeneratedColumn<bool>(
+      'mood_checkin', aliasedName, false,
+      type: DriftSqlType.bool,
+      requiredDuringInsert: false,
+      defaultConstraints: GeneratedColumn.constraintIsAlways(
+          'CHECK ("mood_checkin" IN (0, 1))'),
+      defaultValue: const Constant(false));
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -96,7 +106,8 @@ class $DiariesTable extends Diaries with TableInfo<$DiariesTable, DiariesRow> {
         createdAt,
         updatedAt,
         deletedAt,
-        favorite
+        favorite,
+        moodCheckin
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -159,6 +170,12 @@ class $DiariesTable extends Diaries with TableInfo<$DiariesTable, DiariesRow> {
       context.handle(_favoriteMeta,
           favorite.isAcceptableOrUnknown(data['favorite']!, _favoriteMeta));
     }
+    if (data.containsKey('mood_checkin')) {
+      context.handle(
+          _moodCheckinMeta,
+          moodCheckin.isAcceptableOrUnknown(
+              data['mood_checkin']!, _moodCheckinMeta));
+    }
     return context;
   }
 
@@ -190,6 +207,8 @@ class $DiariesTable extends Diaries with TableInfo<$DiariesTable, DiariesRow> {
           .read(DriftSqlType.dateTime, data['${effectivePrefix}deleted_at']),
       favorite: attachedDatabase.typeMapping
           .read(DriftSqlType.bool, data['${effectivePrefix}favorite'])!,
+      moodCheckin: attachedDatabase.typeMapping
+          .read(DriftSqlType.bool, data['${effectivePrefix}mood_checkin'])!,
     );
   }
 
@@ -211,6 +230,9 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
   final DateTime updatedAt;
   final DateTime? deletedAt;
   final bool favorite;
+
+  /// 仅首页或桌面打卡新建的占位记录，编辑后即转为普通日记。
+  final bool moodCheckin;
   const DiariesRow(
       {required this.id,
       required this.dateDay,
@@ -222,7 +244,8 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
       required this.createdAt,
       required this.updatedAt,
       this.deletedAt,
-      required this.favorite});
+      required this.favorite,
+      required this.moodCheckin});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -243,6 +266,7 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
       map['deleted_at'] = Variable<DateTime>(deletedAt);
     }
     map['favorite'] = Variable<bool>(favorite);
+    map['mood_checkin'] = Variable<bool>(moodCheckin);
     return map;
   }
 
@@ -264,6 +288,7 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
           ? const Value.absent()
           : Value(deletedAt),
       favorite: Value(favorite),
+      moodCheckin: Value(moodCheckin),
     );
   }
 
@@ -282,6 +307,7 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
       updatedAt: serializer.fromJson<DateTime>(json['updatedAt']),
       deletedAt: serializer.fromJson<DateTime?>(json['deletedAt']),
       favorite: serializer.fromJson<bool>(json['favorite']),
+      moodCheckin: serializer.fromJson<bool>(json['moodCheckin']),
     );
   }
   @override
@@ -299,6 +325,7 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
       'updatedAt': serializer.toJson<DateTime>(updatedAt),
       'deletedAt': serializer.toJson<DateTime?>(deletedAt),
       'favorite': serializer.toJson<bool>(favorite),
+      'moodCheckin': serializer.toJson<bool>(moodCheckin),
     };
   }
 
@@ -313,7 +340,8 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
           DateTime? createdAt,
           DateTime? updatedAt,
           Value<DateTime?> deletedAt = const Value.absent(),
-          bool? favorite}) =>
+          bool? favorite,
+          bool? moodCheckin}) =>
       DiariesRow(
         id: id ?? this.id,
         dateDay: dateDay ?? this.dateDay,
@@ -326,6 +354,7 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
         updatedAt: updatedAt ?? this.updatedAt,
         deletedAt: deletedAt.present ? deletedAt.value : this.deletedAt,
         favorite: favorite ?? this.favorite,
+        moodCheckin: moodCheckin ?? this.moodCheckin,
       );
   DiariesRow copyWithCompanion(DiariesCompanion data) {
     return DiariesRow(
@@ -341,6 +370,8 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       deletedAt: data.deletedAt.present ? data.deletedAt.value : this.deletedAt,
       favorite: data.favorite.present ? data.favorite.value : this.favorite,
+      moodCheckin:
+          data.moodCheckin.present ? data.moodCheckin.value : this.moodCheckin,
     );
   }
 
@@ -357,14 +388,15 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('deletedAt: $deletedAt, ')
-          ..write('favorite: $favorite')
+          ..write('favorite: $favorite, ')
+          ..write('moodCheckin: $moodCheckin')
           ..write(')'))
         .toString();
   }
 
   @override
   int get hashCode => Object.hash(id, dateDay, title, content, tags, notebookId,
-      moodId, createdAt, updatedAt, deletedAt, favorite);
+      moodId, createdAt, updatedAt, deletedAt, favorite, moodCheckin);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -379,7 +411,8 @@ class DiariesRow extends DataClass implements Insertable<DiariesRow> {
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt &&
           other.deletedAt == this.deletedAt &&
-          other.favorite == this.favorite);
+          other.favorite == this.favorite &&
+          other.moodCheckin == this.moodCheckin);
 }
 
 class DiariesCompanion extends UpdateCompanion<DiariesRow> {
@@ -394,6 +427,7 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
   final Value<DateTime> updatedAt;
   final Value<DateTime?> deletedAt;
   final Value<bool> favorite;
+  final Value<bool> moodCheckin;
   const DiariesCompanion({
     this.id = const Value.absent(),
     this.dateDay = const Value.absent(),
@@ -406,6 +440,7 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
     this.updatedAt = const Value.absent(),
     this.deletedAt = const Value.absent(),
     this.favorite = const Value.absent(),
+    this.moodCheckin = const Value.absent(),
   });
   DiariesCompanion.insert({
     this.id = const Value.absent(),
@@ -419,6 +454,7 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
     required DateTime updatedAt,
     this.deletedAt = const Value.absent(),
     this.favorite = const Value.absent(),
+    this.moodCheckin = const Value.absent(),
   })  : dateDay = Value(dateDay),
         createdAt = Value(createdAt),
         updatedAt = Value(updatedAt);
@@ -434,6 +470,7 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
     Expression<DateTime>? updatedAt,
     Expression<DateTime>? deletedAt,
     Expression<bool>? favorite,
+    Expression<bool>? moodCheckin,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -447,6 +484,7 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
       if (updatedAt != null) 'updated_at': updatedAt,
       if (deletedAt != null) 'deleted_at': deletedAt,
       if (favorite != null) 'favorite': favorite,
+      if (moodCheckin != null) 'mood_checkin': moodCheckin,
     });
   }
 
@@ -461,7 +499,8 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
       Value<DateTime>? createdAt,
       Value<DateTime>? updatedAt,
       Value<DateTime?>? deletedAt,
-      Value<bool>? favorite}) {
+      Value<bool>? favorite,
+      Value<bool>? moodCheckin}) {
     return DiariesCompanion(
       id: id ?? this.id,
       dateDay: dateDay ?? this.dateDay,
@@ -474,6 +513,7 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
       updatedAt: updatedAt ?? this.updatedAt,
       deletedAt: deletedAt ?? this.deletedAt,
       favorite: favorite ?? this.favorite,
+      moodCheckin: moodCheckin ?? this.moodCheckin,
     );
   }
 
@@ -513,6 +553,9 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
     if (favorite.present) {
       map['favorite'] = Variable<bool>(favorite.value);
     }
+    if (moodCheckin.present) {
+      map['mood_checkin'] = Variable<bool>(moodCheckin.value);
+    }
     return map;
   }
 
@@ -529,7 +572,8 @@ class DiariesCompanion extends UpdateCompanion<DiariesRow> {
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
           ..write('deletedAt: $deletedAt, ')
-          ..write('favorite: $favorite')
+          ..write('favorite: $favorite, ')
+          ..write('moodCheckin: $moodCheckin')
           ..write(')'))
         .toString();
   }
@@ -5112,6 +5156,7 @@ typedef $$DiariesTableCreateCompanionBuilder = DiariesCompanion Function({
   required DateTime updatedAt,
   Value<DateTime?> deletedAt,
   Value<bool> favorite,
+  Value<bool> moodCheckin,
 });
 typedef $$DiariesTableUpdateCompanionBuilder = DiariesCompanion Function({
   Value<int> id,
@@ -5125,6 +5170,7 @@ typedef $$DiariesTableUpdateCompanionBuilder = DiariesCompanion Function({
   Value<DateTime> updatedAt,
   Value<DateTime?> deletedAt,
   Value<bool> favorite,
+  Value<bool> moodCheckin,
 });
 
 class $$DiariesTableFilterComposer
@@ -5168,6 +5214,9 @@ class $$DiariesTableFilterComposer
 
   ColumnFilters<bool> get favorite => $composableBuilder(
       column: $table.favorite, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<bool> get moodCheckin => $composableBuilder(
+      column: $table.moodCheckin, builder: (column) => ColumnFilters(column));
 }
 
 class $$DiariesTableOrderingComposer
@@ -5211,6 +5260,9 @@ class $$DiariesTableOrderingComposer
 
   ColumnOrderings<bool> get favorite => $composableBuilder(
       column: $table.favorite, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<bool> get moodCheckin => $composableBuilder(
+      column: $table.moodCheckin, builder: (column) => ColumnOrderings(column));
 }
 
 class $$DiariesTableAnnotationComposer
@@ -5254,6 +5306,9 @@ class $$DiariesTableAnnotationComposer
 
   GeneratedColumn<bool> get favorite =>
       $composableBuilder(column: $table.favorite, builder: (column) => column);
+
+  GeneratedColumn<bool> get moodCheckin => $composableBuilder(
+      column: $table.moodCheckin, builder: (column) => column);
 }
 
 class $$DiariesTableTableManager extends RootTableManager<
@@ -5290,6 +5345,7 @@ class $$DiariesTableTableManager extends RootTableManager<
             Value<DateTime> updatedAt = const Value.absent(),
             Value<DateTime?> deletedAt = const Value.absent(),
             Value<bool> favorite = const Value.absent(),
+            Value<bool> moodCheckin = const Value.absent(),
           }) =>
               DiariesCompanion(
             id: id,
@@ -5303,6 +5359,7 @@ class $$DiariesTableTableManager extends RootTableManager<
             updatedAt: updatedAt,
             deletedAt: deletedAt,
             favorite: favorite,
+            moodCheckin: moodCheckin,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -5316,6 +5373,7 @@ class $$DiariesTableTableManager extends RootTableManager<
             required DateTime updatedAt,
             Value<DateTime?> deletedAt = const Value.absent(),
             Value<bool> favorite = const Value.absent(),
+            Value<bool> moodCheckin = const Value.absent(),
           }) =>
               DiariesCompanion.insert(
             id: id,
@@ -5329,6 +5387,7 @@ class $$DiariesTableTableManager extends RootTableManager<
             updatedAt: updatedAt,
             deletedAt: deletedAt,
             favorite: favorite,
+            moodCheckin: moodCheckin,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (

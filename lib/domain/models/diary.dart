@@ -11,6 +11,7 @@ class Diary {
   final DateTime updatedAt;
   final DateTime? deletedAt; // 回收站：非空=已软删除（v7）
   final bool favorite; // 收藏星标（v9）
+  final bool moodCheckin;
 
   const Diary({
     required this.id,
@@ -24,7 +25,13 @@ class Diary {
     required this.updatedAt,
     this.deletedAt,
     this.favorite = false,
+    this.moodCheckin = false,
   });
+
+  static int newestFirst(Diary a, Diary b) {
+    final byTime = b.createdAt.compareTo(a.createdAt);
+    return byTime != 0 ? byTime : b.id.compareTo(a.id);
+  }
 
   String get summary {
     final c = content.replaceAll(RegExp(r'\s+'), ' ').trim();

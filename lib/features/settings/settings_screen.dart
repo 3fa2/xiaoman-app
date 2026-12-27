@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show rootBundle;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:intl/intl.dart';
 import 'package:phosphor_flutter/phosphor_flutter.dart';
 import 'package:permission_handler/permission_handler.dart';
 
@@ -50,7 +51,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     // 展示最后一段可读名（primary:Backup → Backup）
     String? label;
     if (uri != null && uri.isNotEmpty) {
-      final marker = 'tree/';
+      const marker = 'tree/';
       final i = uri.indexOf(marker);
       if (i != -1) {
         final seg = Uri.decodeComponent(uri.substring(i + marker.length));
@@ -136,45 +137,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   static String _autoBackupLabel(FileSystemEntity f) {
-    final name = f.path.split(Platform.pathSeparator).last;
-    return name.replaceAll('auto-backup-', '').replaceAll('.json', '');
-  }
-
-  Future<void> _restoreAutoBackup(FileSystemEntity f) async {
-    final ok = await showConfirmSheet(
-      context,
-      title: '恢复「${_autoBackupLabel(f)}」？',
-      message: '当前所有日记、备忘、日程、待办会被这份备份覆盖',
-    );
-    if (!ok || !mounted) return;
-    // 恢复前强制快照当前数据（与手动导入同一纪律）：
-    // 备份可能比当前数据旧，覆盖前留一条后悔路
-    try {
-      await ref.read(autoBackupProvider).runNow();
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('恢复前备份失败，已取消恢复：$e')),
-        );
-      }
-      return;
-    }
-    try {
-      await ref.read(autoBackupProvider).restoreFrom(f.path);
-      await _check();
-      unawaited(ref.read(reminderWarningsProvider.notifier).syncNow());
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('已从自动备份恢复')),
-        );
-      }
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('恢复失败：$e')),
-        );
-      }
-    }
+    final raw = f.path.split(Platform.pathSeparator).last
+        .replaceFirst('auto-backup-', '').replaceFirst('.json', '');
+    final parts = raw.split('-');
+    final day = parts.first;
+    final time = parts[1];
+    final seconds = time.length == 6 ? ':${time.substring(4)}.${parts[2].substring(0, 3)}' : '';
+    return '${day.substring(0, 4)}-${day.substring(4, 6)}-${day.substring(6)}  '
+        '${time.substring(0, 2)}:${time.substring(2, 4)}$seconds';
   }
 
   Future<void> _exportMarkdown() async {
@@ -211,20 +181,27 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Card(
             child: Column(
               children: [
-                for (final (label, mode) in const <(String, ThemeModeOption)>[
-                  ('跟系统', ThemeModeOption.system),
-                  ('浅色', ThemeModeOption.light),
-                  ('深色', ThemeModeOption.dark),
-                ])
-                  RadioListTile<ThemeModeOption>(
-                    title: Text(label, style: AppType.body.copyWith(color: p.onSurface)),
-                    value: mode,
-                    groupValue: ThemeModeOption.from(themeMode),
-                    onChanged: (v) {
-                      if (v == null) return;
-                      ref.read(themeModeProvider.notifier).set(v.toThemeMode());
-                    },
+                RadioGroup<ThemeModeOption>(
+                  groupValue: ThemeModeOption.from(themeMode),
+                  onChanged: (mode) {
+                    if (mode != null) {
+                      ref.read(themeModeProvider.notifier).set(mode.toThemeMode());
+                    }
+                  },
+                  child: Column(
+                    children: [
+                      for (final (label, mode) in const <(String, ThemeModeOption)>[
+                        ('跟系统', ThemeModeOption.system),
+                        ('浅色', ThemeModeOption.light),
+                        ('深色', ThemeModeOption.dark),
+                      ])
+                        RadioListTile<ThemeModeOption>(
+                          title: Text(label, style: AppType.body.copyWith(color: p.onSurface)),
+                          value: mode,
+                        ),
+                    ],
                   ),
+                ),
                 // Material You（Android 12+）：骨架跟随壁纸取色，内容色板不动
                 if (dynamicColor.supported) ...[
                   const Divider(indent: AppSpacing.cardPad),
@@ -405,11 +382,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     color: p.onSurfaceVariant,
                   ),
                   title: Text(
-                    '导出全部数据（JSON）',
+                    '导出数据（JSON）',
                     style: AppType.body.copyWith(color: p.onSurface),
                   ),
                   subtitle: Text(
-                    '日记、备忘、日程、心情，分享到任意应用保存',
+                    '包含文字、设置和媒体路径，不含照片和视频文件',
                     style: AppType.caption.copyWith(color: p.onSurfaceVariant),
                   ),
                   onTap: () async {
@@ -426,7 +403,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     style: AppType.body.copyWith(color: p.onSurface),
                   ),
                   subtitle: Text(
-                    '数据 + 媒体文件打成一个 zip，换机不丢图；文件大，耐心等',
+                    '换机时使用，数据和本机照片、视频会一起打包为 ZIP',
                     style: AppType.caption.copyWith(color: p.onSurfaceVariant),
                   ),
                   onTap: () async {
@@ -434,31 +411,30 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ScaffoldMessenger.of(context).showSnackBar(
                         const SnackBar(content: Text('正在打包（含媒体），请稍候…')),
                       );
-                      final path =
-                          await ref.read(backupProvider).exportFullBackup();
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                      }
+                      final backup = ref.read(backupProvider);
+                      final auto = ref.read(autoBackupProvider);
+                      final path = await backup.exportFullBackup();
+                      if (!context.mounted) return;
+                      ScaffoldMessenger.of(context).hideCurrentSnackBar();
                       // 配置了用户目录 → 多存一份 zip（与每日备份同策略）
-                      final treeUri =
-                          await ref.read(autoBackupProvider).backupDirUri();
+                      final treeUri = await auto.backupDirUri();
                       if (treeUri != null && treeUri.isNotEmpty) {
                         try {
                           final name =
                               path.split(Platform.pathSeparator).last;
-                          await ref.read(autoBackupProvider).saveBytesToTree(
+                          await auto.saveBytesToTree(
                                 treeUri,
                                 name,
                                 await File(path).readAsBytes(),
                               );
-                          if (mounted) {
+                          if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               SnackBar(content: Text('已同步到用户目录：$name')),
                             );
                           }
                         } catch (_) {
                           // 同步失败要让用户知道（否则以为多存了一份）
-                          if (mounted) {
+                          if (context.mounted) {
                             ScaffoldMessenger.of(context).showSnackBar(
                               const SnackBar(
                                 content: Text('同步到用户目录失败，分享仍在继续'),
@@ -467,12 +443,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           }
                         }
                       }
-                      await ref.read(backupProvider).shareFullBackupAt(path);
-                      if (mounted) {
-                        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-                      }
+                      if (context.mounted) await backup.shareFullBackupAt(path);
                     } catch (e) {
-                      if (mounted) {
+                      if (context.mounted) {
                         ScaffoldMessenger.of(context).hideCurrentSnackBar();
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(content: Text('导出失败：$e')),
@@ -509,7 +482,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     '从 JSON 备份文件恢复，会覆盖当前数据',
                     style: AppType.caption.copyWith(color: p.onSurfaceVariant),
                   ),
-                  onTap: () => _importData(context, ref),
+                  onTap: () => _restoreBackup(),
                 ),
                 ListTile(
                   leading: PhosphorIcon(
@@ -524,7 +497,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     '选「导出完整备份」生成的 zip，数据+图片视频一起回来',
                     style: AppType.caption.copyWith(color: p.onSurfaceVariant),
                   ),
-                  onTap: () => _importFullBackup(context, ref),
+                  onTap: () => _restoreBackup(full: true),
                 ),
               ],
             ),
@@ -561,7 +534,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     style: AppType.body.copyWith(color: p.onSurface),
                   ),
                   subtitle: Text(
-                    '打开 App 时静默备份到本机，保留最近 7 份，防损坏防误删',
+                    '打开小满时自动备份，保留最近 7 份 JSON。照片和视频请用完整备份',
                     style: AppType.caption.copyWith(color: p.onSurfaceVariant),
                   ),
                   trailing: Switch(
@@ -593,7 +566,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                   subtitle: Text(
                     _backupDirLabel == null
-                        ? '选一个文件夹（如网盘同步目录），每日自动备份多存一份，卸载也不丢'
+                        ? '每日另存一份 JSON 到所选文件夹，卸载后仍可找回文字'
                         : '每日自动备份会同步一份到这里；点此可更换目录',
                     style: AppType.caption.copyWith(color: p.onSurfaceVariant),
                   ),
@@ -612,14 +585,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     try {
                       final uri =
                           await ref.read(autoBackupProvider).pickBackupDir();
-                      if (uri != null && mounted) {
+                      if (!context.mounted) return;
+                      if (uri != null) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           const SnackBar(content: Text('已开启用户目录备份')),
                         );
                       }
                       _loadBackupDir();
                     } catch (e) {
-                      if (mounted) {
+                      if (context.mounted) {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(content: Text('选择目录失败：$e')),
                         );
@@ -628,7 +602,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   },
                 ),
                 // 最近备份可点恢复（自动备份在私有目录，SAF 选不到，必须从这里进）
-                for (final f in _autoBackups.take(3))
+                for (final f in _autoBackups)
                   ListTile(
                     leading: const SizedBox(width: 24),
                     dense: true,
@@ -637,7 +611,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       style: AppType.caption.copyWith(color: p.onSurface),
                     ),
                     trailing: TextButton(
-                      onPressed: () => _restoreAutoBackup(f),
+                      onPressed: () => _restoreBackup(path: f.path),
                       child: const Text('恢复'),
                     ),
                   ),
@@ -840,7 +814,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
       ),
     );
-    if (ok == null) return;
+    if (ok == null || !context.mounted) return;
     final repo = ref.read(settingsRepoProvider);
     final gate = ref.read(lockGateProvider);
     if (ok) {
@@ -868,104 +842,66 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _check();
   }
 
-  Future<void> _importData(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showConfirmSheet(
-      context,
-      title: '导入数据会覆盖当前内容',
-      message: '当前所有日记、备忘、日程会被替换为备份文件里的内容，无法撤销',
-    );
-    if (!confirmed || !context.mounted) return;
+  bool _restoring = false;
 
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('正在导入…')),
-    );
-
-    try {
-      // 导入前强制快照当前数据：覆盖不可逆，留一条后悔路
-      try {
-        await ref.read(autoBackupProvider).runNow();
-      } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('导入前备份失败，已取消导入：$e')),
-          );
-        }
-        return;
-      }
-      final result = await ref.read(backupProvider).importFromJsonFile();
-      // 导入覆盖了日程实例：已排闹钟还是旧数据的，必须全量重建
-      await ref.read(reminderWarningsProvider.notifier).syncNow();
-      // 导入会覆盖 settings（含提醒/自动备份配置）：刷新本页状态
-      await _check();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '导入完成：${result.diaries} 篇日记、${result.notes} 条备忘、${result.schedules} 个日程',
-            ),
-            duration: const Duration(seconds: 4),
-          ),
-        );
-      }
-    } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('导入失败：$e')),
-        );
-      }
+  Future<void> _restoreBackup({String? path, bool full = false}) async {
+    if (_restoring) return;
+    _restoring = true;
+    final backup = ref.read(backupProvider);
+    final auto = ref.read(autoBackupProvider);
+    final messenger = ScaffoldMessenger.of(context);
+    void show(String message) {
+      if (!mounted) return;
+      messenger.hideCurrentSnackBar();
+      messenger.showSnackBar(SnackBar(content: Text(message)));
     }
-  }
-
-  Future<void> _importFullBackup(BuildContext context, WidgetRef ref) async {
-    final confirmed = await showConfirmSheet(
-      context,
-      title: '从完整备份恢复会覆盖当前内容',
-      message: '当前所有日记、备忘、日程、媒体引用会被替换，恢复前会先自动快照',
-    );
-    if (!confirmed || !context.mounted) return;
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('正在恢复（解包媒体 + 导数据），请稍候…')),
-    );
 
     try {
-      // 恢复前强制快照当前数据（与手动导入同一纪律）
+      final plan = path == null
+          ? await backup.pickBackup(full: full)
+          : backup.prepareJson(await File(path).readAsString());
+      if (!mounted || plan == null) return;
+      final date = plan.exportedAt;
+      final when = date == null ? '' : '${DateFormat('yyyy-MM-dd HH:mm:ss').format(date)}\n';
+      final totals = '${plan.diaries.length} 篇日记、${plan.notes.length} 条备忘、'
+          '${plan.todos.length} 条待办、${plan.scheduleInstances.length} 个日程';
+      final ok = await showConfirmSheet(
+        context,
+        title: '恢复这份备份？',
+        message: '$when$totals\n\n将覆盖当前记录与设置。恢复前会自动保存一份当前数据。'
+            '${full ? '' : '这份 JSON 不含照片和视频文件。'}',
+        confirmLabel: '备份当前数据并恢复',
+      );
+      if (!mounted || !ok) return;
+      show('正在保存当前数据…');
       try {
-        await ref.read(autoBackupProvider).runNow();
+        await auto.runNow();
       } catch (e) {
-        if (context.mounted) {
-          ScaffoldMessenger.of(context).hideCurrentSnackBar();
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(content: Text('恢复前备份失败，已取消恢复：$e')),
-          );
-        }
+        show('无法保存当前数据，已取消恢复：$e');
         return;
       }
-      final result = await ref.read(backupProvider).importFullBackup();
-      await ref.read(reminderWarningsProvider.notifier).syncNow();
-      await _check();
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              '恢复完成：${result.diaries} 篇日记、${result.notes} 条备忘、'
-              '${result.schedules} 个日程、${result.media} 个媒体文件',
-            ),
-            duration: const Duration(seconds: 4),
-          ),
-        );
+      show('正在恢复备份…');
+      final media = await backup.restore(plan);
+      if (!mounted) return;
+      show('已恢复 $totals${full ? '、$media 个媒体文件' : ''}');
+      try {
+        await _check();
+        if (!mounted) return;
+        await _loadBackupDir();
+        if (mounted) await ref.read(reminderWarningsProvider.notifier).syncNow();
+      } catch (_) {
+        show('数据已恢复，请重新打开小满以刷新设置和提醒');
       }
+    } on FormatException catch (e) {
+      show('备份校验失败：${e.message}');
     } catch (e) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).hideCurrentSnackBar();
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('恢复失败：$e')),
-        );
+      show('恢复失败：$e');
+      if (mounted) {
+        final files = await auto.listBackups();
+        if (mounted) setState(() => _autoBackups = files);
       }
+    } finally {
+      _restoring = false;
     }
   }
 }

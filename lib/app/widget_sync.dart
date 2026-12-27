@@ -160,7 +160,7 @@ class WidgetSync {
           );
       await ref.read(reminderWarningsProvider.notifier).syncNow();
       final ctx = rootKey.currentContext;
-      if (ctx != null) {
+      if (ctx != null && ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(
           const SnackBar(content: Text('已存入备忘'), duration: Duration(seconds: 2)),
         );
@@ -168,7 +168,7 @@ class WidgetSync {
     } catch (e) {
       // 落库失败：文本已从原生队列移除，至少让用户知道丢了
       final ctx = rootKey.currentContext;
-      if (ctx != null) {
+      if (ctx != null && ctx.mounted) {
         ScaffoldMessenger.of(ctx).showSnackBar(
           SnackBar(content: Text('分享内容保存失败：$e')),
         );
@@ -238,7 +238,7 @@ class WidgetSync {
     final withMood = diaries
         .where((d) => d.dateDay == today && d.moodId != null)
         .toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
+      ..sort(Diary.newestFirst);
     final moodId = withMood.isEmpty ? -1 : withMood.first.moodId!;
     _ch.invokeMethod<void>('updateMood', {'moodId': moodId}).catchError((_) {});
   }
@@ -251,31 +251,13 @@ class WidgetSync {
     } catch (_) {}
   }
 
-  /// v5.8：小组件打卡落库。语义：给今天最新一篇「没有心情」的日记打上该心情；
-  /// 今天没有这种日记则新建一条只有心情的日记（与 home 的写入兜底同方向）。
+  /// 桌面打卡与首页使用相同的目标；重放相同事件不会取消心情。
   static Future<void> _applyMoodPick(WidgetRef ref, int moodId) async {
-    final repo = ref.read(diaryRepoProvider);
     final now = DateTime.now();
     final today = now.year * 10000 + now.month * 100 + now.day;
-    final diaries = await repo.watchAll().first;
-    final todays = diaries.where((d) => d.dateDay == today).toList()
-      ..sort((a, b) => b.createdAt.compareTo(a.createdAt));
-    // 写入目标必须与展示/回推一致（同 home 的教训 v5.0.4）：
-    // 读取语义 = 今天最新一篇带心情的日记。这里优先改它的心情，
-    // 其次是最新一篇无心情的，都没有才新建——否则回推的权威值
-    // 仍算出旧日记的心情，小组件圆点圈会「弹回去」像没反应。
-    final withMood = todays.where((d) => d.moodId != null).toList();
-    final noMood = todays.where((d) => d.moodId == null).toList();
-    final int diaryId;
-    if (withMood.isNotEmpty) {
-      diaryId = withMood.first.id;
-    } else if (noMood.isNotEmpty) {
-      diaryId = noMood.first.id;
-    } else {
-      diaryId = await repo.save(
-          id: null, title: '', content: '', extra: null, dateDay: today);
-    }
-    await repo.setMood(diaryId: diaryId, moodId: moodId);
+    await ref.read(diaryRepoProvider).checkInMood(
+      dateDay: today, moodId: moodId, toggle: false,
+    );
     // 原生侧 todayMoodId 的权威值以 Flutter 推送为准（顺带触发原生刷新）
     _ch.invokeMethod<void>('updateMood', {'moodId': moodId}).catchError((_) {});
   }
@@ -316,6 +298,7 @@ class WidgetSync {
         final todayDay = now.year * 10000 + now.month * 100 + now.day;
         final todays =
             await ref.read(diaryRepoProvider).watchByDate(todayDay).first;
+        if (!ctx.mounted) return;
         if (todays.isNotEmpty) {
           ctx.go('/diary');
           return;

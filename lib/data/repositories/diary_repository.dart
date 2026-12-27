@@ -1,6 +1,7 @@
 import 'package:drift/drift.dart';
 
 import '../../domain/models/diary.dart';
+import '../../domain/models/media.dart';
 import '../../domain/repositories/repositories.dart';
 import '../db/database.dart';
 import 'draft_mixin.dart';
@@ -52,6 +53,7 @@ class DiaryRepositoryImpl with DraftMixin implements DiaryRepository {
         title: Value(title),
         content: Value(content),
         moodId: Value(extra),
+        moodCheckin: const Value(false),
         // 非空 = 用户在编辑器里移动了日期（补记/改期）
         dateDay: dateDay == null ? const Value.absent() : Value(dateDay),
         updatedAt: Value(DateTime.now()),
@@ -68,6 +70,52 @@ class DiaryRepositoryImpl with DraftMixin implements DiaryRepository {
         updatedAt: Value(DateTime.now()),
       ),
     );
+  }
+
+  @override
+  Future<void> checkInMood({
+    required int dateDay,
+    required int moodId,
+    required bool toggle,
+  }) => _db.transaction(() async {
+    // 读取、创建和切换在同一事务中，连点时不依赖上一次 build 的列表。
+    final target = await (_db.select(_db.diaries)
+          ..where((d) => d.dateDay.equals(dateDay) & d.deletedAt.isNull())
+          ..orderBy([
+            (d) => OrderingTerm.asc(d.moodId.isNull()),
+            (d) => OrderingTerm.desc(d.createdAt),
+            (d) => OrderingTerm.desc(d.id),
+          ])
+          ..limit(1))
+        .getSingleOrNull();
+    if (target == null) {
+      final row = _companion(
+        dateDay: dateDay, title: '', content: '', moodId: moodId,
+      ).copyWith(moodCheckin: const Value(true));
+      await _db.into(_db.diaries).insert(row);
+      return;
+    }
+    final cancel = toggle && target.moodId == moodId;
+    if (cancel && await _canDiscardCheckin(target)) {
+      await (_db.delete(_db.diaries)..where((d) => d.id.equals(target.id))).go();
+      return;
+    }
+    await setMood(diaryId: target.id, moodId: cancel ? null : moodId);
+  });
+
+  Future<bool> _canDiscardCheckin(DiariesRow row) async {
+    if (!row.moodCheckin || row.title.isNotEmpty || row.content.isNotEmpty ||
+        row.tags.isNotEmpty || row.favorite || row.notebookId != null) {
+      return false;
+    }
+    final media = await (_db.select(_db.mediaItems)
+          ..where((m) => m.ownerType.equals(MediaOwner.diary.index) &
+              m.ownerId.equals(row.id))
+          ..limit(1))
+        .getSingleOrNull();
+    if (media != null) return false;
+    final draft = await findDraft(ownerType: MediaOwner.diary, ownerId: row.id);
+    return draft == null;
   }
 
   @override
@@ -140,6 +188,7 @@ class DiaryRepositoryImpl with DraftMixin implements DiaryRepository {
         updatedAt: row.updatedAt,
         deletedAt: row.deletedAt,
         favorite: row.favorite,
+        moodCheckin: row.moodCheckin,
       );
 
   @override
@@ -330,14 +379,22 @@ class DiaryRepositoryImpl with DraftMixin implements DiaryRepository {
           );
 
   @override
-  Future<void> deleteMood(int id) async {
-    // 无 FK 约束，手动保证一致：先解除日记引用，再删行（预设行拒绝删除）
-    await (_db.update(_db.diaries)..where((d) => d.moodId.equals(id)))
-        .write(const DiariesCompanion(moodId: Value(null)));
-    await (_db.delete(_db.moods)
+  Future<void> deleteMood(int id) => _db.transaction(() async {
+    final removed = await (_db.delete(_db.moods)
           ..where((m) => m.id.equals(id) & m.isPreset.equals(false)))
         .go();
-  }
+    if (removed == 0) return;
+    final placeholders = await (_db.select(_db.diaries)
+          ..where((d) => d.moodId.equals(id) & d.moodCheckin & d.deletedAt.isNull()))
+        .get();
+    for (final row in placeholders) {
+      if (await _canDiscardCheckin(row)) {
+        await (_db.delete(_db.diaries)..where((d) => d.id.equals(row.id))).go();
+      }
+    }
+    await (_db.update(_db.diaries)..where((d) => d.moodId.equals(id)))
+        .write(const DiariesCompanion(moodId: Value(null)));
+  });
 
   @override
   Future<List<(Diary, Mood?)>> watchWithMoodRange(

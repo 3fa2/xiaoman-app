@@ -1,8 +1,11 @@
+import 'dart:convert';
+
 import 'package:drift/drift.dart' show UpdateKind, Value, Variable;
 import 'package:drift/native.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:xiaoman/data/db/database.dart';
+import 'package:xiaoman/data/services/backup_service.dart';
 
 /// 收藏星标（v5.9，schema v9）回归：
 /// 1. 新库 onCreate 即含 favorite（默认 false）
@@ -57,7 +60,7 @@ void main() {
 
     // 模拟 repo 的 setFavorite 写法：只写 favorite，不写 updatedAt
     await (db.update(db.diaries)..where((d) => d.id.equals(id))).write(
-      DiariesCompanion(favorite: const Value(true)),
+      const DiariesCompanion(favorite: Value(true)),
     );
 
     final after =
@@ -69,45 +72,17 @@ void main() {
   });
 
   test('旧格式备份（v8，无 favorite 键）导入不崩且默认 false', () async {
-    // P1 回归：drift 的 fromJson<bool>(null) 会抛 TypeError——
-    // importFromJsonString 必须对缺失键归一化补 false
-    final id = await seed(fav: true);
-    final row = await (db.select(db.diaries)..where((d) => d.id.equals(id)))
-        .getSingle();
-    final v8Json = <String, dynamic>{
-      'schemaVersion': 8,
-      'exportedAt': '2026-10-01T00:00:00.000',
-      'diaries': [
-        {
-          'id': row.id,
-          'dateDay': row.dateDay,
-          'title': row.title,
-          'content': row.content,
-          'tags': '',
-          'moodId': null,
-          'createdAt': row.createdAt.toIso8601String(),
-          'updatedAt': row.updatedAt.toIso8601String(),
-          'deletedAt': null,
-          // 无 favorite 键 = v8 及更早格式
-        },
-      ],
-      'moods': const [],
-      'diaryNotebooks': const [],
-      'mediaItems': const [],
-      'notebooks': const [],
-      'notes': const [],
-      'todoItems': const [],
-      'todos': const [],
-      'scheduleTemplates': const [],
-      'scheduleInstances': const [],
-      'drafts': const [],
-      'settings': const [],
-    };
-    // 模拟 importFromJsonString 的 diaries 分支（含归一化逻辑）
-    final map = v8Json['diaries'].first as Map<String, dynamic>;
-    map['favorite'] ??= false;
-    final parsed = DiariesRow.fromJson(map);
-    expect(parsed.favorite, isFalse, reason: '旧格式导入默认未收藏');
+    await seed(fav: true);
+    final backup = BackupServiceImpl(db);
+    final data = jsonDecode(await backup.exportAllJsonString()) as Map<String, dynamic>;
+    data['schemaVersion'] = 8;
+    final row = data['diaries'].single as Map<String, dynamic>;
+    row.remove('favorite');
+    row.remove('moodCheckin');
+    await backup.importFromJsonString(jsonEncode(data));
+    final parsed = await db.select(db.diaries).getSingle();
+    expect(parsed.favorite, isFalse);
+    expect(parsed.moodCheckin, isFalse);
     expect(parsed.title, '一篇');
   });
 

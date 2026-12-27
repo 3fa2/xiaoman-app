@@ -1,7 +1,7 @@
 name: xiaoman
 description: "小满 - 日记本 + 备忘录 + 日程时间表（原三位一体 v4）"
 publish_to: "none"
-version: 5.9.2+54
+version: 5.9.4+56
 
 environment:
   sdk: ">=3.2.0 <4.0.0"
@@ -79,6 +79,7 @@ dependencies:
   sqlite3: ^3.6.0
 
 dev_dependencies:
+  path_provider_platform_interface: ^2.1.3
   flutter_test:
     sdk: flutter
   flutter_lints: ^4.0.0
@@ -87,8 +88,13 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  fonts:
+    - family: Plus Jakarta Sans
+      fonts:
+        - asset: third_party/fonts/PlusJakartaSans.ttf
   assets:
     - CHANGELOG.md
+    - third_party/fonts/OFL.txt
 
 # 补丁固化的 phosphor_flutter 2.1.0（third_party/ 内，保留 MIT LICENSE）：
 # Flutter 3.47+ 把 IconData 改为 final，原包 PhosphorDuotoneIconData extends IconData

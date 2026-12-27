@@ -380,7 +380,7 @@ class _NoteEditorScreenState extends ConsumerState<NoteEditorScreen>
                   );
                   if (!ok || !mounted) return;
                   await ref.read(noteRepoProvider).deleteNote(noteId);
-                  if (mounted) Navigator.of(context).pop();
+                  if (context.mounted) Navigator.of(context).pop();
                 },
                 icon: PhosphorIcon(
                   PhosphorIconsRegular.trash,

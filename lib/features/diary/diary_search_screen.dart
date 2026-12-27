@@ -307,7 +307,7 @@ class _AllDiaries extends ConsumerWidget {
                 ),
               ),
             if (list.isEmpty)
-              Expanded(
+              const Expanded(
                 child: EmptyState(
                   icon: PhosphorIconsRegular.magnifyingGlass,
                   title: '没有匹配的日记',
